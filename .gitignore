@@ -1,0 +1,10 @@
+.build/
+dist/
+*.xcodeproj
+.DS_Store
+.swiftpm/
+.build-tests/
+*.profraw
+__pycache__/
+*.pyc
+.research-data/

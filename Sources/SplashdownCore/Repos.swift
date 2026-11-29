@@ -1,0 +1,971 @@
+import Foundation
+
+/// Where a git repository stands compared with what has been committed and pushed.
+public struct RepoStatus: Equatable, Sendable {
+    public var root: String
+    public var branch: String?
+    public var upstream: String?
+    /// The upstream branch exists on the remote (a branch can name one that was never pushed).
+    public var tracked = false
+    public var hasRemote = false
+    /// Files with changes that are not committed (conflicted files included).
+    public var changed = 0
+    /// Files with unresolved conflicts.
+    public var conflicted = 0
+    public var ahead = 0
+    public var behind = 0
+    /// "merge" or "rebase" while one is under way.
+    public var operation: String?
+    /// Bringing in the remote's commits would conflict with what is committed here.
+    public var upstreamConflicts = false
+    /// The repository's main branch ("main", "master", or what the remote's HEAD names), when there is one.
+    public var mainBranch: String?
+    /// On another branch: its commits that are in neither the local nor the remote main branch.
+    public var notInMain = 0
+
+    public init(root: String) { self.root = root }
+
+    public var name: String { (root as NSString).lastPathComponent }
+    public var hasConflicts: Bool { conflicted > 0 || upstreamConflicts || operation == "rebase" }
+    public var unpushed: Bool { ahead > 0 }
+    /// There is something for "Commit & push" to do.
+    public var needsSync: Bool { changed > 0 || ahead > 0 || operation != nil }
+    /// There is something "Commit" can do.
+    public var canCommit: Bool { changed > 0 || operation == "merge" || hasConflicts }
+    /// "Pull" has an upstream to bring in from.
+    public var canPull: Bool { hasRemote && tracked && branch != nil }
+    /// On a branch other than the main one, so "Merge to main" applies.
+    public var canMergeToMain: Bool { branch != nil && mainBranch != nil && branch != mainBranch }
+
+    /// "18 files not committed", "Everything committed", for the line under the branch.
+    public var changesLine: String {
+        if conflicted > 0 { return "\(conflicted) file\(conflicted == 1 ? "" : "s") in conflict" }
+        if upstreamConflicts { return "Pulling would conflict" }
+        if operation == "rebase" { return "Rebase under way" }
+        if operation == "merge" { return "Merge ready to commit" }
+        if changed > 0 { return "\(changed) file\(changed == 1 ? "" : "s") not committed" }
+        if ahead > 0 { return "Committed, not pushed" }
+        if behind > 0 { return "Up to date here, \(behind) to pull" }
+        return "Everything committed"
+    }
+
+    /// One line for the tooltip and for screen readers.
+    public var summary: String {
+        var parts: [String] = []
+        if conflicted > 0 { parts.append("\(conflicted) file\(conflicted == 1 ? "" : "s") in conflict") }
+        else if upstreamConflicts { parts.append("conflicts with the remote") }
+        else if operation == "rebase" { parts.append("rebase under way") }
+        if changed > 0 { parts.append("\(changed) uncommitted") }
+        if ahead > 0 { parts.append("\(ahead) to push") }
+        if behind > 0 { parts.append("\(behind) to pull") }
+        return parts.isEmpty ? "up to date" : parts.joined(separator: ", ")
+    }
+
+    /// Reads `git status --porcelain=v2 --branch`.
+    public mutating func read(porcelain text: String) {
+        for line in text.split(separator: "\n") {
+            if line.hasPrefix("# branch.head ") {
+                let head = String(line.dropFirst(14))
+                branch = head == "(detached)" ? nil : head
+            } else if line.hasPrefix("# branch.upstream ") {
+                upstream = String(line.dropFirst(18))
+            } else if line.hasPrefix("# branch.ab ") {
+                tracked = true
+                for part in line.dropFirst(12).split(separator: " ") {
+                    if part.hasPrefix("+") { ahead = Int(part.dropFirst()) ?? 0 }
+                    if part.hasPrefix("-") { behind = Int(part.dropFirst()) ?? 0 }
+                }
+            } else if line.hasPrefix("u ") {
+                conflicted += 1
+                changed += 1
+            } else if line.hasPrefix("1 ") || line.hasPrefix("2 ") || line.hasPrefix("? ") {
+                changed += 1
+            }
+        }
+    }
+}
+
+/// What the button under the repository list says and does.
+public struct RepoButton: Equatable, Sendable {
+    public var title: String
+    public var enabled: Bool
+    public var resolves: Bool
+
+    public init(title: String, enabled: Bool, resolves: Bool) {
+        self.title = title
+        self.enabled = enabled
+        self.resolves = resolves
+    }
+
+    public init(for repos: [RepoStatus]) {
+        let conflicts = repos.contains { $0.hasConflicts }
+        resolves = conflicts
+        enabled = conflicts || repos.contains { $0.needsSync }
+        if conflicts {
+            title = "Resolve, commit & push"
+        } else {
+            title = repos.count > 1 ? "Commit and push all" : "Commit & push"
+        }
+    }
+}
+
+public enum Repos {
+    public struct Failure: Error, Equatable, CustomStringConvertible {
+        public var message: String
+        public init(_ message: String) { self.message = message }
+        public var description: String { message }
+    }
+
+    /// The repository a folder belongs to, found without running git.
+    public static func root(of directory: String) -> String? {
+        var dir = (directory as NSString).standardizingPath
+        let fm = FileManager.default
+        while true {
+            if fm.fileExists(atPath: dir + "/.git") { return dir }
+            let parent = (dir as NSString).deletingLastPathComponent
+            if parent == dir || parent.isEmpty { return nil }
+            dir = parent
+        }
+    }
+
+    /// The repositories behind a list of folders, the most used first, at most `limit`.
+    public static func roots(of directories: [String], limit: Int = 5) -> [String] {
+        var count: [String: Int] = [:], order: [String] = []
+        for directory in directories {
+            guard let root = root(of: directory) else { continue }
+            if count[root] == nil { order.append(root) }
+            count[root, default: 0] += 1
+        }
+        let ranked = order.enumerated().sorted { a, b in
+            count[a.element]! != count[b.element]! ? count[a.element]! > count[b.element]! : a.offset < b.offset
+        }
+        return ranked.prefix(limit).map(\.element)
+    }
+
+    /// Runs git without ever asking for anything. Returns the exit code and what it printed.
+    @discardableResult
+    public static func git(_ arguments: [String], in root: String) -> (code: Int32, out: String, err: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.arguments = ["-C", root] + arguments
+        let out = Pipe(), err = Pipe()
+        process.standardOutput = out
+        process.standardError = err
+        process.standardInput = FileHandle.nullDevice
+        var env = ProcessInfo.processInfo.environment
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes"
+        env["GIT_EDITOR"] = "true"
+        env["GIT_MERGE_AUTOEDIT"] = "no"
+        // The app polls `git status` every few seconds; it must not take index.lock and get in the way
+        // of the user's own git commands.
+        env["GIT_OPTIONAL_LOCKS"] = "0"
+        process.environment = env
+        let ended = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in ended.signal() }
+        do { try process.run() } catch { return (127, "", "git could not be started") }
+        // Standard error is read on a thread of its own, not on a shared queue: callers block here, and
+        // when enough of them do (every test thread on a small machine) a shared queue never gets to run.
+        nonisolated(unsafe) var errData = Data()
+        let errRead = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            errData = err.fileHandleForReading.readDataToEndOfFile()
+            errRead.signal()
+        }
+        let outData = out.fileHandleForReading.readDataToEndOfFile()
+        errRead.wait()
+        // Told when it ends, rather than asking every two milliseconds.
+        ended.wait()
+        func text(_ data: Data) -> String { String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) }
+        return (process.terminationStatus, text(outData), text(errData))
+    }
+
+    static func must(_ arguments: [String], in root: String, _ what: String) throws -> String {
+        let result = git(arguments, in: root)
+        guard result.code == 0 else {
+            let detail = result.err.isEmpty ? result.out : result.err
+            throw Failure(what + (detail.isEmpty ? "" : ": " + TextUtil.oneLine(detail.split(separator: "\n").suffix(2).joined(separator: " "), limit: 200)))
+        }
+        return result.out
+    }
+
+    /// nil when the folder is not a repository git can read.
+    public static func status(of root: String) -> RepoStatus? {
+        let result = git(["status", "--porcelain=v2", "--branch"], in: root)
+        guard result.code == 0 else { return nil }
+        var status = RepoStatus(root: root)
+        status.read(porcelain: result.out)
+        // What rarely changes (the remotes, the main branch, where the git folder is) is asked once
+        // and kept until the repository's config or refs change: `git status` is then the only program
+        // a look starts, where it used to be six.
+        let facts = RepoFacts.shared.facts(of: root)
+        status.hasRemote = facts.remote != nil
+        let gitDir = facts.gitDir
+        let fm = FileManager.default
+        if fm.fileExists(atPath: gitDir + "/rebase-merge") || fm.fileExists(atPath: gitDir + "/rebase-apply") {
+            status.operation = "rebase"
+        } else if fm.fileExists(atPath: gitDir + "/MERGE_HEAD") {
+            status.operation = "merge"
+        }
+        if !status.tracked, status.hasRemote, status.branch != nil {
+            // Never pushed: every commit no remote has yet counts.
+            status.ahead = Int(git(["rev-list", "--count", "HEAD", "--not", "--remotes"], in: root).out) ?? 0
+        }
+        if status.behind > 0, status.conflicted == 0, status.operation == nil {
+            status.upstreamConflicts = git(["merge-tree", "--write-tree", "--name-only", "HEAD", "@{u}"], in: root).code == 1
+        }
+        status.mainBranch = facts.mainBranch
+        if let main = facts.mainBranch, let branch = status.branch, branch != main {
+            status.notInMain = notInMain(root: root, main: main)
+        }
+        return status
+    }
+
+    /// Commits on HEAD that neither the local `main` nor any remote's `main` has. A missing branch
+    /// is simply not counted against.
+    public static func notInMain(root: String, main: String) -> Int {
+        // A glob without wildcards matches "<pattern>/*"; one bracket makes it match the name itself.
+        func exact(_ name: String) -> String {
+            guard let last = name.last else { return name }
+            return String(name.dropLast()) + "[" + String(last) + "]"
+        }
+        let result = git(["rev-list", "--count", "HEAD", "--not", "--glob=refs/heads/\(exact(main))",
+                          "--glob=refs/remotes/*/\(exact(main))"], in: root)
+        return result.code == 0 ? Int(result.out.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0 : 0
+    }
+
+    /// The git folder and the folder shared by all worktrees, found without running git.
+    public static func gitDirs(of directory: String) -> (gitDir: String, commonDir: String)? {
+        var dir = (directory as NSString).standardizingPath
+        let fm = FileManager.default
+        while true {
+            let dotGit = dir + "/.git"
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: dotGit, isDirectory: &isDir) {
+                if isDir.boolValue { return (dotGit, dotGit) }
+                guard let pointer = try? String(contentsOfFile: dotGit, encoding: .utf8), pointer.hasPrefix("gitdir:") else { return nil }
+                var gitDir = pointer.dropFirst(7).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !gitDir.hasPrefix("/") { gitDir = dir + "/" + gitDir }
+                gitDir = (gitDir as NSString).standardizingPath
+                var common = gitDir
+                if let text = try? String(contentsOfFile: gitDir + "/commondir", encoding: .utf8) {
+                    let relative = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    common = ((relative.hasPrefix("/") ? relative : gitDir + "/" + relative) as NSString).standardizingPath
+                }
+                return (gitDir, common)
+            }
+            let parent = (dir as NSString).deletingLastPathComponent
+            if parent == dir || parent.isEmpty { return nil }
+            dir = parent
+        }
+    }
+
+    /// Changes whenever a commit, checkout, reset, fetch, push or pull moves a branch, found by looking
+    /// at file times only. Equal stamps mean ahead and behind cannot have changed.
+    public static func refStamp(of directory: String) -> [Double]? {
+        guard let (gitDir, common) = gitDirs(of: directory) else { return nil }
+        let fm = FileManager.default
+        func time(_ path: String) -> Double {
+            ((try? fm.attributesOfItem(atPath: path))?[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0
+        }
+        func newest(under path: String) -> Double {
+            var latest = time(path)
+            guard let walker = fm.enumerator(atPath: path) else { return latest }
+            while let name = walker.nextObject() as? String { latest = max(latest, time(path + "/" + name)) }
+            return latest
+        }
+        return [time(gitDir + "/HEAD"), time(gitDir + "/logs/HEAD"), time(common + "/packed-refs"),
+                time(common + "/FETCH_HEAD"), time(common + "/config"), time(common + "/reftable/tables.list"),
+                newest(under: common + "/refs/remotes"),
+                newest(under: common + "/logs/refs/remotes"), newest(under: common + "/refs/heads")]
+    }
+
+    /// The branch work is merged into: what the remote's HEAD names, else a local or remote "main" or "master".
+    public static func mainBranch(of root: String) -> String? {
+        mainBranch(of: root, remote: remoteName(of: root))
+    }
+
+    static func mainBranch(of root: String, remote: String?) -> String? {
+        if let remote {
+            let head = git(["symbolic-ref", "--quiet", "--short", "refs/remotes/\(remote)/HEAD"], in: root)
+            if head.code == 0, head.out.hasPrefix(remote + "/") { return String(head.out.dropFirst(remote.count + 1)) }
+        }
+        for name in ["main", "master"] {
+            if git(["show-ref", "--verify", "--quiet", "refs/heads/\(name)"], in: root).code == 0 { return name }
+            if let remote, git(["show-ref", "--verify", "--quiet", "refs/remotes/\(remote)/\(name)"], in: root).code == 0 { return name }
+        }
+        return nil
+    }
+
+    /// "origin" when there is one, else the first remote; nil without any.
+    static func remoteName(of root: String) -> String? {
+        let remotes = git(["remote"], in: root).out.split(separator: "\n").map(String.init)
+        return remotes.contains("origin") ? "origin" : remotes.first
+    }
+
+    static func commitID(_ ref: String, in root: String) -> String? {
+        let result = git(["rev-parse", "--verify", "--quiet", ref + "^{commit}"], in: root)
+        return result.code == 0 && !result.out.isEmpty ? result.out : nil
+    }
+
+    static func isAncestor(_ a: String, of b: String, in root: String) -> Bool {
+        git(["merge-base", "--is-ancestor", a, b], in: root).code == 0
+    }
+
+    /// The worktree that has a branch checked out, if any.
+    static func worktree(holding branch: String, in root: String) -> String? {
+        var path: String?
+        for line in git(["worktree", "list", "--porcelain"], in: root).out.split(separator: "\n") {
+            if line.hasPrefix("worktree ") { path = String(line.dropFirst(9)) }
+            if line == "branch refs/heads/\(branch)" { return path }
+        }
+        return nil
+    }
+
+    /// Brings in what the remote has for the branch. Conflicts are left in place for Commit & push
+    /// (with Claude) to resolve, and reported as an error. Blocks; call off the main thread.
+    public static func pull(root: String, progress: (String) -> Void = { _ in }) throws -> String {
+        guard let status = status(of: root) else { throw Failure("not a git repository") }
+        let name = status.name
+        guard status.branch != nil else { throw Failure("\(name) is not on a branch") }
+        guard status.hasRemote else { throw Failure("\(name) has no remote to pull from") }
+        guard status.tracked else { throw Failure("\(status.branch ?? name) has not been pushed, so there is nothing to pull") }
+        guard status.conflicted == 0, status.operation == nil else { throw Failure("\(name) has a merge or conflicts under way — finish it first") }
+        progress("Fetching \(name)…")
+        _ = try must(["fetch", "--quiet"], in: root, "could not reach the remote of \(name)")
+        guard let fetched = Repos.status(of: root) else { throw Failure("\(name) could not be read") }
+        guard fetched.behind > 0 else { return "\(name): already up to date" }
+        progress("Pulling \(name)…")
+        let merged = git(["merge", "--no-edit", "@{u}"], in: root)
+        if merged.code != 0 {
+            if let after = Repos.status(of: root), after.conflicted > 0 {
+                throw Failure("pulled into \(name) with \(after.conflicted) file\(after.conflicted == 1 ? "" : "s") in conflict — Commit & push has Claude resolve them")
+            }
+            if Repos.status(of: root)?.operation == "merge" { git(["merge", "--abort"], in: root) }
+            let detail = merged.err.isEmpty ? merged.out : merged.err
+            throw Failure("could not pull into \(name)" + (detail.isEmpty ? "" : ": " + TextUtil.oneLine(detail.split(separator: "\n").prefix(2).joined(separator: " "), limit: 200)))
+        }
+        return "\(name): pulled \(fetched.behind) commit\(fetched.behind == 1 ? "" : "s")"
+    }
+
+    /// Merges the branch checked out at `root` into the main branch and pushes main. What is not
+    /// committed yet is committed first. Main does not have to be checked out: when it is (in another
+    /// worktree) the merge happens there, otherwise straight on the branch. Conflicts are not resolved
+    /// here: nothing changes and the error says so. Blocks; call off the main thread.
+    public static func mergeToMain(root: String, message: (String) -> String? = { _ in nil },
+                                   progress: (String) -> Void = { _ in }) throws -> String {
+        guard let first = status(of: root) else { throw Failure("not a git repository") }
+        let name = first.name
+        guard let branch = first.branch else { throw Failure("\(name) is not on a branch") }
+        guard let main = first.mainBranch else { throw Failure("\(name) has no main branch") }
+        guard branch != main else { throw Failure("\(name) is already on \(main)") }
+        guard !first.hasConflicts, first.operation == nil else { throw Failure("resolve the conflicts in \(name) first") }
+        var did: [String] = []
+        if first.changed > 0 {
+            let line = try commitAndPush(root: root, resolver: nil, message: message, progress: progress, push: false)
+            if line.contains("committed") { did.append("committed") }
+        }
+        let remote = remoteName(of: root)
+        if let remote {
+            progress("Fetching \(name)…")
+            _ = try must(["fetch", "--quiet", remote], in: root, "could not reach the remote of \(name)")
+        }
+        let remoteTip = remote.flatMap { commitID("refs/remotes/\($0)/\(main)", in: root) }
+        guard let tip = commitID("HEAD", in: root) else { throw Failure("\(branch) has no commits") }
+        progress("Merging \(branch) into \(main)…")
+        if let place = worktree(holding: main, in: root) {
+            guard let there = status(of: place) else { throw Failure("\(main) could not be read at \(place)") }
+            guard there.changed == 0, there.operation == nil else {
+                throw Failure("\(main) has uncommitted changes in \((place as NSString).lastPathComponent) — commit or put them aside first")
+            }
+            if let remoteTip, there.tracked, !isAncestor(remoteTip, of: "HEAD", in: place) {
+                _ = try must(["merge", "--ff-only", remoteTip], in: place, "\(main) has commits the remote does not, and the other way round")
+            }
+            if isAncestor(tip, of: "HEAD", in: place) { return "\(name): \(branch) is already in \(main)" }
+            let merged = git(["merge", "--no-edit", "-m", "Merge branch '\(branch)'", tip], in: place)
+            if merged.code != 0 {
+                git(["merge", "--abort"], in: place)
+                throw Failure("\(branch) conflicts with \(main) — pull \(main) into the branch and resolve it there first")
+            }
+        } else {
+            let localTip = commitID("refs/heads/\(main)", in: root)
+            var base: String
+            switch (localTip, remoteTip) {
+            case (nil, nil): throw Failure("\(main) has no commits")
+            case (let local?, nil): base = local
+            case (nil, let far?): base = far
+            case (let local?, let far?):
+                if isAncestor(local, of: far, in: root) { base = far }
+                else if isAncestor(far, of: local, in: root) { base = local }
+                else { throw Failure("\(main) here and on the remote have gone separate ways — pull \(main) first") }
+            }
+            if isAncestor(tip, of: base, in: root) { return "\(name): \(branch) is already in \(main)" }
+            var new = tip
+            if !isAncestor(base, of: tip, in: root) {
+                let tree = git(["merge-tree", "--write-tree", base, tip], in: root)
+                guard tree.code == 0, let treeID = tree.out.split(separator: "\n").first.map(String.init) else {
+                    throw Failure("\(branch) conflicts with \(main) — pull \(main) into the branch and resolve it there first")
+                }
+                new = try must(["commit-tree", treeID, "-p", base, "-p", tip, "-m", "Merge branch '\(branch)'"], in: root,
+                               "could not make the merge commit")
+            }
+            _ = try must(["update-ref", "refs/heads/\(main)", new, localTip ?? String(repeating: "0", count: tip.count)], in: root,
+                         "could not move \(main)")
+        }
+        did.append("merged \(branch) into \(main)")
+        if let remote {
+            progress("Pushing \(main)…")
+            _ = try must(["push", remote, "refs/heads/\(main):refs/heads/\(main)"], in: root, "merged, but could not push \(main)")
+            did.append("pushed")
+        }
+        return "\(name): " + did.joined(separator: ", ")
+    }
+
+    /// "Update a.swift, b.swift and 3 more files" — used when nothing better is offered.
+    public static func plainMessage(files: [String]) -> String {
+        let names = files.map { ($0 as NSString).lastPathComponent }
+        switch names.count {
+        case 0: return "Update"
+        case 1: return "Update \(names[0])"
+        case 2: return "Update \(names[0]) and \(names[1])"
+        default:
+            let rest = names.count - 2
+            return "Update \(names[0]), \(names[1]) and \(rest) more file\(rest == 1 ? "" : "s")"
+        }
+    }
+
+    /// What Claude is asked when a repository has conflicts.
+    public static func resolvePrompt(_ status: RepoStatus) -> String {
+        """
+        This git repository has unresolved conflicts (\(status.operation ?? "merge") under way). Resolve every conflict so that \
+        the intent of both sides is kept; read the surrounding code and the history of both sides when it is not obvious. \
+        Remove all conflict markers, stage the resolved files with git add, and conclude the \(status.operation ?? "merge") \
+        (git commit --no-edit, or git rebase --continue). Do not push, do not discard either side's work, do not reset or \
+        abort, and change nothing that is not needed for the resolution. Finish with one line saying what you did.
+        """
+    }
+
+    /// Commits everything and pushes it. Blocks; call off the main thread.
+    ///
+    /// - resolver: asked to resolve conflicts in the working tree (Claude); nil means conflicts are an error.
+    /// - message: writes the commit message from the staged change; nil or empty falls back to a plain one.
+    /// - Returns: one line saying what was done.
+    public static func commitAndPush(root: String, resolver: ((RepoStatus) throws -> Void)?,
+                                     message: (String) -> String? = { _ in nil },
+                                     progress: (String) -> Void = { _ in }, push: Bool = true) throws -> String {
+        guard var status = status(of: root) else { throw Failure("not a git repository") }
+        let name = status.name
+        guard status.branch != nil || status.operation == "rebase" else { throw Failure("\(name) is not on a branch") }
+
+        func resolve() throws {
+            guard let resolver else { throw Failure("\(name) has conflicts") }
+            progress("Claude is resolving conflicts in \(name)…")
+            try resolver(status)
+            guard let after = Repos.status(of: root) else { throw Failure("\(name) could not be read") }
+            status = after
+            guard status.conflicted == 0, !conflictMarkersLeft(root) else { throw Failure("conflicts remain in \(name)") }
+            if status.operation == "rebase" { throw Failure("the rebase in \(name) is not finished") }
+        }
+        var did: [String] = []
+        var skipped: [String] = []
+        func finish(_ text: String) -> String {
+            guard !skipped.isEmpty else { return text }
+            let names = skipped.prefix(3).joined(separator: ", ") + (skipped.count > 3 ? " and \(skipped.count - 3) more" : "")
+            let what = skipped.count == 1 ? "which looks like a secret" : "which look like secrets"
+            return text + "; left out \(names), \(what) (commit by hand if meant)"
+        }
+        func commitAll() throws {
+            guard status.changed > 0 || status.operation == "merge" else { return }
+            for file in try stageChanges(root: root, name: name) where !skipped.contains(file) { skipped.append(file) }
+            if status.operation == "merge" {
+                _ = try must(["commit", "--no-edit"], in: root, "could not conclude the merge in \(name)")
+                did.append("merged")
+            } else if git(["diff", "--cached", "--quiet"], in: root).code != 0 {
+                progress("Committing \(name)…")
+                let files = git(["diff", "--cached", "--name-only"], in: root).out.split(separator: "\n").map(String.init)
+                let written = message(root)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                _ = try must(["commit", "-m", written.isEmpty ? plainMessage(files: files) : written], in: root, "could not commit in \(name)")
+                did.append("committed \(files.count) file\(files.count == 1 ? "" : "s")")
+            }
+            if let after = Repos.status(of: root) { status = after }
+        }
+
+        if status.conflicted > 0 || status.operation == "rebase" { try resolve() }
+        try commitAll()
+        guard push else { return finish("\(name): " + (did.isEmpty ? "nothing to commit" : did.joined(separator: ", "))) }
+        guard status.hasRemote else { return finish("\(name): " + (did.isEmpty ? "nothing to do" : did.joined(separator: ", ")) + " (no remote to push to)") }
+
+        if status.tracked {
+            progress("Fetching \(name)…")
+            _ = try must(["fetch", "--quiet"], in: root, "could not reach the remote of \(name)")
+            if let after = Repos.status(of: root) { status = after }
+            if status.behind > 0 {
+                if git(["merge", "--no-edit", "@{u}"], in: root).code != 0 {
+                    guard let after = Repos.status(of: root) else { throw Failure("\(name) could not be read") }
+                    status = after
+                    guard status.conflicted > 0 else {
+                        git(["merge", "--abort"], in: root)
+                        throw Failure("could not bring the remote's changes into \(name)")
+                    }
+                    do { try resolve() } catch {
+                        if resolver == nil { git(["merge", "--abort"], in: root) }
+                        throw error
+                    }
+                    try commitAll()
+                }
+                if !did.contains("merged") { did.append("merged the remote's changes") }
+                if let after = Repos.status(of: root) { status = after }
+            }
+        }
+        guard status.ahead > 0, let branch = status.branch else {
+            return finish("\(name): " + (did.isEmpty ? "nothing to push" : did.joined(separator: ", ")))
+        }
+        progress("Pushing \(name)…")
+        if status.tracked {
+            _ = try must(["push"], in: root, "could not push \(name)")
+        } else {
+            let remotes = git(["remote"], in: root).out.split(separator: "\n").map(String.init)
+            let remote = remotes.contains("origin") ? "origin" : (remotes.first ?? "origin")
+            _ = try must(["push", "-u", remote, branch], in: root, "could not push \(name)")
+        }
+        did.append("pushed")
+        return finish("\(name): " + did.joined(separator: ", "))
+    }
+
+    /// Stages every change to tracked files and every new file, except new files that look like
+    /// secrets (`.env`, keys, credentials…), which are never committed and pushed unasked.
+    /// Returns the paths left out.
+    static func stageChanges(root: String, name: String) throws -> [String] {
+        _ = try must(["add", "-u"], in: root, "could not stage the changes in \(name)")
+        let listed = try must(["ls-files", "--others", "--exclude-standard", "-z"], in: root, "could not list the new files in \(name)")
+        let untracked = listed.split(separator: "\0").map(String.init).filter { !$0.isEmpty }
+        let skipped = untracked.filter(looksSensitive)
+        let staged = untracked.filter { !looksSensitive($0) }
+        var start = 0
+        while start < staged.count {
+            let chunk = Array(staged[start..<min(start + 200, staged.count)])
+            _ = try must(["--literal-pathspecs", "add", "--"] + chunk, in: root, "could not stage the new files in \(name)")
+            start += chunk.count
+        }
+        return skipped
+    }
+
+    /// A file name that usually holds a secret: environment files, private keys, key stores, credentials.
+    public static func looksSensitive(_ path: String) -> Bool {
+        let base = (path as NSString).lastPathComponent.lowercased()
+        if base == ".env" { return true }
+        if base.hasPrefix(".env.") {
+            // Templates are meant to be committed.
+            return !["example", "sample", "template", "dist", "defaults"].contains(String(base.dropFirst(5)))
+        }
+        if [".npmrc", ".netrc", ".pgpass"].contains(base) { return true }
+        if ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"].contains(where: { base.hasPrefix($0) }) { return true }
+        if base.contains("credentials") { return true }
+        return [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"].contains { base.hasSuffix($0) }
+    }
+
+    /// True when a changed file still holds conflict markers.
+    static func conflictMarkersLeft(_ root: String) -> Bool {
+        [["diff", "--check"], ["diff", "--cached", "--check"]].contains { git($0, in: root).out.contains("leftover conflict marker") }
+    }
+}
+
+/// Short spans of time for the session list: "34s", "5m 12s", "2h 05m", "3d".
+public enum Elapsed {
+    /// `precise` adds seconds below an hour, for something being waited on.
+    public static func text(_ seconds: TimeInterval, precise: Bool) -> String {
+        let s = max(0, Int(seconds))
+        if s < 60 { return precise ? "\(s)s" : "now" }
+        if s < 3600 { return precise ? "\(s / 60)m \(String(format: "%02d", s % 60))s" : "\(s / 60)m" }
+        if s < 86_400 { return "\(s / 3600)h \(String(format: "%02d", s % 3600 / 60))m" }
+        return "\(s / 86_400)d"
+    }
+
+    /// What the third line of a session row says about time, or nil when there is nothing to say.
+    public static func label(for runtime: SessionRuntime?, now: Date = Date()) -> String? {
+        guard let runtime, runtime.runState == .running, let since = runtime.since else { return nil }
+        let span = now.timeIntervalSince(since)
+        switch runtime.agentState {
+        case .working: return "thinking " + text(span, precise: true)
+        case .waiting: return "waiting " + text(span, precise: false)
+        case .idle, .done, .error: return "idle " + text(span, precise: false)
+        case .none: return runtime.commandRunning ? "running " + text(span, precise: true) : nil
+        }
+    }
+}
+
+extension Process {
+    /// Waits for the program to end by asking. `waitUntilExit` spins the calling thread's run loop and
+    /// can wait forever on a thread that has none of its own (a task's thread, a queue's).
+    public func waitForExit() {
+        while isRunning { usleep(2_000) }
+    }
+}
+
+/// Runs Claude Code without a terminal, for the jobs Splashdown hands it.
+public enum ClaudeCLI {
+    /// `SPLASHDOWN_CLAUDE` names the program to use instead (tests).
+    public static func path(environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
+        let fm = FileManager.default
+        if let custom = environment["SPLASHDOWN_CLAUDE"], !custom.isEmpty { return fm.isExecutableFile(atPath: custom) ? custom : nil }
+        let home = environment["HOME"] ?? NSHomeDirectory()
+        var places = ["\(home)/.local/bin/claude", "\(home)/.claude/local/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
+        places += (environment["PATH"] ?? "").split(separator: ":").map { "\($0)/claude" }
+        if let found = places.first(where: { fm.isExecutableFile(atPath: $0) }) { return found }
+        // Wherever the user's login shell finds it.
+        let shell = Process()
+        shell.executableURL = URL(fileURLWithPath: environment["SHELL"] ?? "/bin/zsh")
+        shell.arguments = ["-lc", "command -v claude"]
+        let pipe = Pipe()
+        shell.standardOutput = pipe
+        shell.standardError = FileHandle.nullDevice
+        shell.standardInput = FileHandle.nullDevice
+        guard (try? shell.run()) != nil else { return nil }
+        let found = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .split(separator: "\n").last.map(String.init) ?? ""
+        shell.waitForExit()
+        return fm.isExecutableFile(atPath: found) ? found : nil
+    }
+
+    /// Why `claude -p` gave no answer.
+    public enum AskFailure: Error, Equatable, Sendable {
+        case notFound
+        case couldNotStart
+        case failed(status: Int32)
+        case timedOut
+    }
+
+    /// Runs `claude -p` in `directory` and returns what it answered; nil when it failed or took too long.
+    public static func ask(_ prompt: String, input: String = "", in directory: String, arguments: [String] = [],
+                           timeout: TimeInterval, environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
+        try? run(prompt, input: input, in: directory, arguments: arguments, timeout: timeout, environment: environment).get()
+    }
+
+    /// Runs `claude -p` in `directory`. Returns by `timeout` (plus at most twice `grace`) even when
+    /// Claude, or a program it started that still holds its output, does not stop: it is asked to
+    /// end, then killed, and its output is no longer waited for.
+    public static func run(_ prompt: String, input: String = "", in directory: String, arguments: [String] = [],
+                           timeout: TimeInterval, grace: TimeInterval = 2,
+                           environment: [String: String] = ProcessInfo.processInfo.environment) -> Result<String, AskFailure> {
+        guard let claude = path(environment: environment) else { return .failure(.notFound) }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: claude)
+        process.arguments = ["-p", prompt] + arguments
+        process.currentDirectoryURL = URL(fileURLWithPath: directory)
+        var env = environment
+        // This is not one of the sessions in the window: it must not report as one.
+        for key in ["SPLASHDOWN_SESSION_ID", "SPLASHDOWN_SOCKET", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"] { env[key] = nil }
+        env["PATH"] = [(claude as NSString).deletingLastPathComponent, env["PATH"] ?? "", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"].joined(separator: ":")
+        process.environment = env
+        let stdin = Pipe(), stdout = Pipe()
+        process.standardInput = stdin
+        process.standardOutput = stdout
+        process.standardError = FileHandle.nullDevice
+        // Claude may stop reading before it has all the input; the write must fail, not raise SIGPIPE.
+        _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
+        let reader = stdout.fileHandleForReading
+        let lock = NSLock()
+        var collected = Data(), reachedEnd = false
+        let ended = DispatchSemaphore(value: 0)
+        reader.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            lock.lock()
+            defer { lock.unlock() }
+            guard !reachedEnd else { return }
+            if chunk.isEmpty {
+                reachedEnd = true
+                handle.readabilityHandler = nil
+                ended.signal()
+            } else {
+                collected.append(chunk)
+            }
+        }
+        do { try process.run() } catch {
+            reader.readabilityHandler = nil
+            return .failure(.couldNotStart)
+        }
+        Thread.detachNewThread {
+            try? stdin.fileHandleForWriting.write(contentsOf: Data(input.utf8))
+            try? stdin.fileHandleForWriting.close()
+        }
+        let deadline = DispatchTime.now() + timeout
+        if ended.wait(timeout: deadline) == .timedOut || exited.wait(timeout: deadline) == .timedOut {
+            if process.isRunning { process.terminate() }
+            if exited.wait(timeout: .now() + grace) == .timedOut {
+                kill(process.processIdentifier, SIGKILL)
+                _ = exited.wait(timeout: .now() + grace)
+            }
+            // A program Claude started may still hold the other end; stop listening instead of waiting for it.
+            lock.lock()
+            reachedEnd = true
+            lock.unlock()
+            reader.readabilityHandler = nil
+            try? reader.close()
+            return .failure(.timedOut)
+        }
+        guard process.terminationStatus == 0 else { return .failure(.failed(status: process.terminationStatus)) }
+        lock.lock()
+        let answer = String(decoding: collected, as: UTF8.self)
+        lock.unlock()
+        return .success(answer.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// A commit message for what is staged in `root`, in the style of the repository's history.
+    public static func commitMessage(root: String) -> String? {
+        let stat = Repos.git(["diff", "--cached", "--stat"], in: root).out
+        let diff = Repos.git(["diff", "--cached"], in: root).out
+        let recent = Repos.git(["log", "-6", "--format=%s"], in: root).out
+        let prompt = """
+        Write the git commit message for the staged change given on standard input. A subject line of at most 72 characters \
+        that says what changed and why it matters, in the style of the recent subjects below; add a short body only when the \
+        subject cannot carry it. Answer with the message alone: no quotes, no code fence, no preamble. Use no tools.
+
+        Recent subjects:
+        \(recent)
+        """
+        guard var text = ask(prompt, input: stat + "\n\n" + String(diff.prefix(60_000)), in: root,
+                             arguments: ["--model", "haiku"], timeout: 60) else { return nil }
+        if text.hasPrefix("```") {
+            text = text.split(separator: "\n", omittingEmptySubsequences: false).filter { !$0.hasPrefix("```") }.joined(separator: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return text.isEmpty || text.count > 2000 ? nil : text
+    }
+
+    /// Has Claude resolve the conflicts in a repository. Throws when Claude is missing or gives up.
+    public static func resolveConflicts(_ status: RepoStatus) throws {
+        var environment = ProcessInfo.processInfo.environment
+        // `git rebase --continue` and `git commit --no-edit` must not wait in an editor.
+        environment["GIT_EDITOR"] = "true"
+        environment["GIT_TERMINAL_PROMPT"] = "0"
+        switch run(Repos.resolvePrompt(status), in: status.root, arguments: resolverArguments, timeout: 900, environment: environment) {
+        case .success: return
+        case .failure(.notFound): throw Repos.Failure("Claude Code was not found, so the conflicts in \(status.name) were left alone")
+        case .failure(.timedOut): throw Repos.Failure("Claude took too long to resolve the conflicts in \(status.name)")
+        case .failure: throw Repos.Failure("Claude could not resolve the conflicts in \(status.name)")
+        }
+    }
+
+    /// What the conflict resolver may do: read and edit files, look at the history, stage, and
+    /// conclude the merge or rebase (`commitAndPush` checks the result and pushes itself). No other
+    /// git command (push, reset, checkout, clean, config…) and no other program.
+    static let resolverTools = [
+        "Read", "Edit", "Write", "Glob", "Grep",
+        "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
+        "Bash(git add:*)", "Bash(git rm:*)", "Bash(git rebase --continue:*)", "Bash(git commit --no-edit:*)",
+    ]
+    static var resolverArguments: [String] { ["--permission-mode", "acceptEdits", "--allowedTools"] + resolverTools }
+}
+
+/// Where an agent's shell commands change git, so a session can show the branch the agent works on
+/// rather than the one its terminal happens to sit in.
+public enum GitActivity {
+    /// git subcommands that make commits or move a branch.
+    static let writing: Set<String> = ["commit", "merge", "checkout", "switch", "rebase", "cherry-pick", "pull", "revert", "am", "reset"]
+
+    /// The folder in which the last git command of `command` that commits or changes branch works,
+    /// following `cd` and `git -C`; for `git worktree add` the new worktree. nil when there is none.
+    public static func directory(command: String, cwd: String, home: String = NSHomeDirectory()) -> String? {
+        var dir = cwd
+        var found: String?
+        for words in segments(tokens(command)) {
+            guard let first = words.first else { continue }
+            func resolve(_ path: String, from base: String) -> String {
+                var p = path
+                if p == "~" { p = home } else if p.hasPrefix("~/") { p = home + p.dropFirst(1) }
+                p = p.replacingOccurrences(of: "$HOME", with: home).replacingOccurrences(of: "${HOME}", with: home)
+                return ((p.hasPrefix("/") ? p : base + "/" + p) as NSString).standardizingPath
+            }
+            if first == "cd" || first == "pushd" {
+                dir = resolve(words.count > 1 ? words[1] : "~", from: dir)
+                continue
+            }
+            guard first == "git" else { continue }
+            var at = dir
+            var i = 1
+            while i < words.count, words[i].hasPrefix("-") {
+                if words[i] == "-C", i + 1 < words.count {
+                    at = resolve(words[i + 1], from: at)
+                    i += 2
+                } else if words[i] == "-c", i + 1 < words.count {
+                    i += 2
+                } else {
+                    i += 1
+                }
+            }
+            guard i < words.count else { continue }
+            let sub = words[i]
+            if writing.contains(sub) {
+                found = at
+            } else if sub == "worktree", i + 1 < words.count, words[i + 1] == "add" {
+                var j = i + 2
+                while j < words.count {
+                    let word = words[j]
+                    if ["-b", "-B", "--reason"].contains(word) { j += 2; continue }
+                    if word.hasPrefix("-") { j += 1; continue }
+                    found = resolve(word, from: at)
+                    break
+                }
+            }
+        }
+        return found
+    }
+
+    /// Words and separators (`&&`, `||`, `;`, `|`, newline) of a shell command line; quotes and
+    /// backslashes are taken off the words.
+    static func tokens(_ text: String) -> [String] {
+        var out: [String] = []
+        var word = ""
+        var inWord = false
+        var quote: Character?
+        var chars = Array(text)[...]
+        func flush() {
+            if inWord { out.append(word) }
+            word = ""
+            inWord = false
+        }
+        while let c = chars.popFirst() {
+            if let q = quote {
+                if c == q { quote = nil }
+                else if c == "\\", q == "\"", let next = chars.popFirst() { word.append(next) }
+                else { word.append(c) }
+                continue
+            }
+            switch c {
+            case "'", "\"":
+                quote = c
+                inWord = true
+            case "\\":
+                if let next = chars.popFirst(), next != "\n" { word.append(next); inWord = true }
+            case " ", "\t":
+                flush()
+            case "\n", ";":
+                flush(); out.append(";")
+            case "&", "|":
+                flush()
+                if chars.first == c { chars.removeFirst() }
+                out.append(";")
+            default:
+                word.append(c)
+                inWord = true
+            }
+        }
+        flush()
+        return out
+    }
+
+    static func segments(_ tokens: [String]) -> [[String]] {
+        tokens.split(separator: ";").map(Array.init)
+    }
+
+    /// Commits the branch at `directory` has that its upstream lacks, and the other way round.
+    /// Without an upstream: the commits no remote has yet, and nil behind. nil, nil outside a repository.
+    public static func aheadBehind(at directory: String) -> (ahead: Int?, behind: Int?) {
+        let counted = Repos.git(["rev-list", "--left-right", "--count", "@{upstream}...HEAD"], in: directory)
+        if counted.code == 0 {
+            let parts = counted.out.split(whereSeparator: { $0 == "\t" || $0 == " " }).compactMap { Int($0) }
+            if parts.count == 2 { return (parts[1], parts[0]) }
+        }
+        guard !Repos.git(["remote"], in: directory).out.isEmpty else { return (nil, nil) }
+        let unpushed = Repos.git(["rev-list", "--count", "HEAD", "--not", "--remotes"], in: directory)
+        guard unpushed.code == 0, let count = Int(unpushed.out) else { return (nil, nil) }
+        return (count, nil)
+    }
+}
+
+/// The git buttons under the session list.
+public enum RepoTask: String, CaseIterable, Sendable {
+    case pull, commit, commitAndPush, mergeToMain
+
+    public var title: String {
+        switch self {
+        case .pull: return "Pull"
+        case .commit: return "Commit"
+        case .commitAndPush: return "Commit & Push"
+        case .mergeToMain: return "Merge to Main"
+        }
+    }
+
+    public var working: String {
+        switch self {
+        case .pull: return "Pulling…"
+        case .commit: return "Committing…"
+        case .commitAndPush: return "Committing…"
+        case .mergeToMain: return "Merging…"
+        }
+    }
+
+    public func enabled(for repo: RepoStatus) -> Bool {
+        switch self {
+        case .pull: return repo.canPull && repo.conflicted == 0 && repo.operation == nil
+        case .commit: return repo.canCommit
+        case .commitAndPush: return repo.needsSync || repo.hasConflicts
+        case .mergeToMain: return repo.canMergeToMain && !repo.hasConflicts && repo.operation == nil
+        }
+    }
+}
+
+/// What `Repos.status` needs that rarely changes, kept per repository. Asked again when the
+/// repository's config or remote refs change, and at least once a minute.
+public final class RepoFacts: @unchecked Sendable {
+    public static let shared = RepoFacts()
+
+    public struct Facts: Equatable, Sendable {
+        public var gitDir: String
+        public var remote: String?
+        public var mainBranch: String?
+    }
+
+    private struct Entry {
+        var facts: Facts
+        var stamp: [Double]
+        var at: Date
+    }
+
+    private let lock = NSLock()
+    private var entries: [String: Entry] = [:]
+    public var maxAge: TimeInterval = 60
+    /// How many times the facts were asked of git; for tests.
+    public private(set) var lookups = 0
+
+    func stamp(_ root: String) -> [Double] {
+        guard let (_, common) = Repos.gitDirs(of: root) else { return [] }
+        let fm = FileManager.default
+        func time(_ path: String) -> Double {
+            ((try? fm.attributesOfItem(atPath: path))?[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0
+        }
+        var stamp = [time(common + "/config"), time(common + "/packed-refs"), time(common + "/refs/remotes"), time(common + "/refs/heads")]
+        if let remotes = try? fm.contentsOfDirectory(atPath: common + "/refs/remotes") {
+            for remote in remotes.sorted() { stamp.append(time(common + "/refs/remotes/" + remote + "/HEAD")) }
+        }
+        return stamp
+    }
+
+    public func facts(of root: String) -> Facts {
+        let stamp = stamp(root)
+        let now = Date()
+        lock.lock()
+        if let entry = entries[root], entry.stamp == stamp, now.timeIntervalSince(entry.at) < maxAge {
+            lock.unlock()
+            return entry.facts
+        }
+        lookups += 1
+        lock.unlock()
+        let gitDir = Repos.git(["rev-parse", "--absolute-git-dir"], in: root).out
+        let remote = Repos.remoteName(of: root)
+        let facts = Facts(gitDir: gitDir, remote: remote, mainBranch: Repos.mainBranch(of: root, remote: remote))
+        lock.lock()
+        entries[root] = Entry(facts: facts, stamp: stamp, at: now)
+        lock.unlock()
+        return facts
+    }
+
+    public func forget(_ root: String? = nil) {
+        lock.lock()
+        if let root { entries[root] = nil } else { entries.removeAll() }
+        lock.unlock()
+    }
+}

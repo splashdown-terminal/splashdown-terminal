@@ -1,0 +1,345 @@
+From 41d322d5e4b7bd605f8b0188973afc84c2adce17 Mon Sep 17 00:00:00 2001
+From: t <t@t>
+Date: Thu, 26 Nov 2026 22:46:30 +0100
+Subject: [PATCH 1/2] Splashdown frame patches
+
+---
+ .../SwiftTerm/Apple/AppleTerminalView.swift   | 17 +++++++
+ Sources/SwiftTerm/Apple/FrameDriver.swift     | 46 ++++++++++++++++++-
+ .../Apple/Metal/MetalTerminalRenderer.swift   | 40 ++++++++++++++--
+ Sources/SwiftTerm/Mac/MacTerminalView.swift   |  6 +++
+ 4 files changed, 104 insertions(+), 5 deletions(-)
+
+diff --git a/Sources/SwiftTerm/Apple/AppleTerminalView.swift b/Sources/SwiftTerm/Apple/AppleTerminalView.swift
+index 9f8e44b..b8bcc0a 100644
+--- a/Sources/SwiftTerm/Apple/AppleTerminalView.swift
++++ b/Sources/SwiftTerm/Apple/AppleTerminalView.swift
+@@ -2611,7 +2611,16 @@ extension TerminalView {
+             updateCaretView()
+         }
+         if let position {
++            // The view update always arrives with a dirty mark, so the frame
++            // about to be drawn applies the scroller. Marking the frame again
++            // here drew a second, identical frame one vsync later after every
++            // synchronized-output frame (DEC 2026), which TUIs send for each
++            // repaint.
++#if os(macOS)
++            requestScrollerUpdateInThisFrame()
++#else
+             updateScroller()
++#endif
+             terminalDelegate?.scrolled(source: self, position: position)
+         }
+     }
+@@ -4263,6 +4272,14 @@ extension TerminalView {
+         frameDriver?.markDirty()
+     }
+ 
++    /// The most frames a second this view draws; 0, the default, follows
++    /// the display (up to 120 on ProMotion). Lowering it for terminals that
++    /// do not have the keyboard saves the main thread one wakeup per tick.
++    public var maximumFrameRate: Float {
++        get { frameDriver?.maximumFrameRate ?? 0 }
++        set { frameDriver?.maximumFrameRate = max(0, newValue) }
++    }
++
+     /// Asks for the terminal to be redrawn.
+     ///
+     /// Call this after changing custom drawing state that SwiftTerm cannot
+diff --git a/Sources/SwiftTerm/Apple/FrameDriver.swift b/Sources/SwiftTerm/Apple/FrameDriver.swift
+index d5b5399..cf6bd09 100644
+--- a/Sources/SwiftTerm/Apple/FrameDriver.swift
++++ b/Sources/SwiftTerm/Apple/FrameDriver.swift
+@@ -224,6 +224,8 @@ private final class FrameDisplayLinkTarget: NSObject {
+ private protocol FrameDisplayLinkBackend: AnyObject {
+     func start()
+     func stop()
++    /// 0 lets the display decide.
++    func setMaximumFrameRate(_ rate: Float)
+     func invalidate()
+ }
+ 
+@@ -241,6 +243,12 @@ private final class MacFrameDisplayLinkBackend: FrameDisplayLinkBackend {
+         link.add(to: .main, forMode: .common)
+     }
+ 
++    func setMaximumFrameRate(_ rate: Float) {
++        link.preferredFrameRateRange = rate > 0
++            ? CAFrameRateRange(minimum: min(rate, 30), maximum: rate, preferred: rate)
++            : .default
++    }
++
+     func start() {
+         link.isPaused = false
+     }
+@@ -266,6 +274,12 @@ private final class MobileFrameDisplayLinkBackend: FrameDisplayLinkBackend {
+         link.add(to: .main, forMode: .common)
+     }
+ 
++    func setMaximumFrameRate(_ rate: Float) {
++        link.preferredFrameRateRange = rate > 0
++            ? CAFrameRateRange(minimum: min(rate, 30), maximum: rate, preferred: rate)
++            : .default
++    }
++
+     func start() {
+         link.isPaused = false
+     }
+@@ -295,6 +309,22 @@ struct FrameDriverCounters: Sendable {
+ @MainActor
+ final class FrameDriver {
+     static let idleTickLimit = 8
++    /// With a display link, the link also pauses once no frame was wanted
++    /// for this long. Eight ticks are 67 ms at 120 Hz: a TUI repainting
++    /// every 50 ms (a spinner) kept the link, and the main thread's display
++    /// cycle, running at full rate between its frames.
++    static let idlePauseNs: UInt64 = 25_000_000
++    private var lastFrameTickUptimeNs: UInt64 = 0
++
++    /// The most frames a second the display link asks for; 0 lets the
++    /// display decide. A terminal nobody types into gains nothing from
++    /// 120 Hz, and each tick wakes the main thread.
++    var maximumFrameRate: Float = 0 {
++        didSet {
++            guard maximumFrameRate != oldValue else { return }
++            displayLinkBackend?.setMaximumFrameRate(maximumFrameRate)
++        }
++    }
+     private static let minimumResumeTickInterval: UInt64 = 16_000_000
+ 
+     /// A producer-safe handle. It does not retain this driver.
+@@ -426,9 +456,17 @@ final class FrameDriver {
+ 
+     private func tickAfterResumeIfDue() {
+         let now = nowUptimeNs()
++        // Under a frame-rate cap a resume waits as long as a tick would, or
++        // output arriving every few tens of milliseconds, which pauses and
++        // resumes the link each time, would draw at its own rate.
++        var interval = Self.minimumResumeTickInterval
++        if maximumFrameRate > 0 {
++            interval = max(interval, UInt64(1_000_000_000 / Double(maximumFrameRate)))
++        }
+         let due = !invalidated && dirty && !visibilitySuspended
+             && (lastResumeTickUptimeNs == 0
+-                || now &- lastResumeTickUptimeNs >= Self.minimumResumeTickInterval)
++                || now &- lastResumeTickUptimeNs >= interval
++                    && now &- lastFrameTickUptimeNs >= interval)
+         guard due else { return }
+         lastResumeTickUptimeNs = now
+         sourceDidTick(isImmediate: true)
+@@ -463,6 +501,7 @@ final class FrameDriver {
+         if #available(macOS 14.0, *), !forceCV {
+             displayLinkBackend = MacFrameDisplayLinkBackend(view: view,
+                                                             target: displayLinkTarget)
++            displayLinkBackend?.setMaximumFrameRate(maximumFrameRate)
+         } else {
+             installCVDisplayLink(for: window)
+             installScreenObserver(for: window)
+@@ -581,10 +620,13 @@ final class FrameDriver {
+             idleTickCount = 0
+             shouldCall = true
+             counters.frames += 1
++            lastFrameTickUptimeNs = nowUptimeNs()
+         } else if running {
+             idleTickCount += 1
+             counters.idleTicks += 1
+-            if idleTickCount >= Self.idleTickLimit {
++            let idleLongEnough = manualTickSource == nil && idleTickCount >= 2
++                && nowUptimeNs() &- lastFrameTickUptimeNs >= Self.idlePauseNs
++            if idleTickCount >= Self.idleTickLimit || idleLongEnough {
+                 idleTickCount = 0
+                 running = false
+                 shouldPause = true
+diff --git a/Sources/SwiftTerm/Apple/Metal/MetalTerminalRenderer.swift b/Sources/SwiftTerm/Apple/Metal/MetalTerminalRenderer.swift
+index 6dadd74..9fca7cc 100644
+--- a/Sources/SwiftTerm/Apple/Metal/MetalTerminalRenderer.swift
++++ b/Sources/SwiftTerm/Apple/Metal/MetalTerminalRenderer.swift
+@@ -530,7 +530,15 @@ struct RowCacheInputs {
+ final class RowCacheEntry {
+     /// The line's content generation when `prepared` was built. With the
+     /// line's identity, which keys the cache, it pins the cells.
+-    let sourceGeneration: UInt64
++    var sourceGeneration: UInt64
++    /// The packed cells `prepared` was built from. A program that redraws a
++    /// region in place (a TUI repainting its status block each frame) bumps
++    /// the generation of lines whose cells come out the same; comparing the
++    /// cells lets such a line keep its draw data instead of being shaped again.
++    /// Packed identifiers come from an append-only arena, so equal cells mean
++    /// equal content.
++    var cells: [UInt64] = []
++    var renderMode: BufferLine.RenderLineMode = .single
+     /// The snapshot row's revision, compared only for BiDi rows (see
+     /// `canReuse`). Snapshot rows are per screen position, so it is only
+     /// meaningful at the same `screenRow`.
+@@ -555,10 +563,35 @@ final class RowCacheEntry {
+         self.buffers = buffers
+     }
+ 
+-    func canReuse(for row: TerminalSnapshot.Row, inputs: RowCacheInputs, screenRow: Int) -> Bool {
+-        guard sourceGeneration == row.sourceGeneration, self.inputs.matches(inputs) else {
++    static func cells(of line: BufferLine) -> [UInt64] {
++        var cells = [UInt64](repeating: 0, count: line.count)
++        for index in 0..<line.count { cells[index] = line.packedCell(at: index).rawValue }
++        return cells
++    }
++
++    func remember(_ row: TerminalSnapshot.Row) {
++        cells = RowCacheEntry.cells(of: row.line)
++        renderMode = row.line.renderMode
++    }
++
++    /// The line changed generation but holds the cells it was built from.
++    func hasSameCells(as row: TerminalSnapshot.Row) -> Bool {
++        let line = row.line
++        guard !cells.isEmpty, cells.count == line.count, renderMode == line.renderMode else { return false }
++        for index in 0..<cells.count where cells[index] != line.packedCell(at: index).rawValue {
+             return false
+         }
++        return true
++    }
++
++    func canReuse(for row: TerminalSnapshot.Row, inputs: RowCacheInputs, screenRow: Int) -> Bool {
++        guard self.inputs.matches(inputs) else { return false }
++        if sourceGeneration != row.sourceGeneration {
++            // Only rows laid out on their own: a BiDi row also depends on its
++            // paragraph's other lines.
++            guard !inputs.hasBidiLayout, hasSameCells(as: row) else { return false }
++            sourceGeneration = row.sourceGeneration
++        }
+         // A BiDi row's layout depends on the other lines of its paragraph,
+         // which this line's generation does not cover. The snapshot row's
+         // revision does, but only for the row at that position, so such a row
+@@ -1852,6 +1885,7 @@ final class MetalTerminalRenderer {
+                                       data: bufferingMode == .perFrameAggregated ? rowData : nil,
+                                       buffers: bufferingMode == .perRowPersistent
+                                         ? makeRowBuffers(from: rowData, reusing: previous?.buffers) : nil)
++                entry.remember(snapshotRow)
+                 rebuiltRows += 1
+             }
+             visibleRowCache[sourceIdentity] = entry
+diff --git a/Sources/SwiftTerm/Mac/MacTerminalView.swift b/Sources/SwiftTerm/Mac/MacTerminalView.swift
+index 4eab8f4..28588b7 100644
+--- a/Sources/SwiftTerm/Mac/MacTerminalView.swift
++++ b/Sources/SwiftTerm/Mac/MacTerminalView.swift
+@@ -1809,6 +1809,12 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
+         frameDriver?.markDirty()
+     }
+ 
++    /// `updateScroller` for a caller that is already inside a tick that draws.
++    func requestScrollerUpdateInThisFrame () {
++        guard terminal != nil else { return }
++        renderOwner.mailbox.requestScrollerUpdate()
++    }
++
+     /// The three values a scroller refresh needs, read under the terminal lock
+     /// and applied on the main thread.
+     ///
+-- 
+2.55.0
+
+
+From 3df3d66356bfbacb4bdcd71969451078e4917595 Mon Sep 17 00:00:00 2001
+From: t <t@t>
+Date: Thu, 26 Nov 2026 22:55:57 +0100
+Subject: [PATCH 2/2] Tests for repainted rows and capped resume ticks
+
+---
+ Tests/SwiftTermTests/FrameDriverTests.swift   | 35 +++++++++++++++++++
+ Tests/SwiftTermTests/MetalRowCacheTests.swift | 35 +++++++++++++++++++
+ 2 files changed, 70 insertions(+)
+
+diff --git a/Tests/SwiftTermTests/FrameDriverTests.swift b/Tests/SwiftTermTests/FrameDriverTests.swift
+index 7a55d01..87a69ab 100644
+--- a/Tests/SwiftTermTests/FrameDriverTests.swift
++++ b/Tests/SwiftTermTests/FrameDriverTests.swift
+@@ -476,6 +476,41 @@ struct FrameDriverTests {
+ 
+     /// The resume tick is rate limited, so a producer that pauses and wakes the
+     /// link repeatedly cannot drive frames faster than the display.
++    /// Under a frame-rate cap, output that pauses and resumes the link
++    /// between frames is drawn no faster than the cap.
++    @Test func aFrameRateCapAlsoLimitsResumeTicks() async {
++        let source = ManualTickSource()
++        let driver = FrameDriver(tickSource: source)
++        var tickCount = 0
++        driver.onTick = { tickCount += 1 }
++        driver.maximumFrameRate = 10
++        var now: UInt64 = 1_000_000_000
++        driver.nowUptimeNs = { now }
++
++        driver.markDirty()
++        await drainMainQueue()
++        #expect(tickCount == 1)
++        for _ in 0..<FrameDriver.idleTickLimit { source.tick() }
++        #expect(!source.isRunning)
++
++        // 50 ms later: the link resumes, but the frame waits for its tick.
++        now += 50_000_000
++        driver.markDirty()
++        await drainMainQueue()
++        #expect(source.isRunning)
++        #expect(tickCount == 1)
++        source.tick()
++        #expect(tickCount == 2)
++        for _ in 0..<FrameDriver.idleTickLimit { source.tick() }
++
++        // A full frame period after the last frame, a resume draws at once.
++        now += 150_000_000
++        driver.markDirty()
++        await drainMainQueue()
++        #expect(tickCount == 3)
++        driver.invalidate()
++    }
++
+     @Test func resumeTicksAreRateLimited() async {
+         let source = ManualTickSource()
+         let driver = FrameDriver(tickSource: source)
+diff --git a/Tests/SwiftTermTests/MetalRowCacheTests.swift b/Tests/SwiftTermTests/MetalRowCacheTests.swift
+index 28d5c31..a4525ec 100644
+--- a/Tests/SwiftTermTests/MetalRowCacheTests.swift
++++ b/Tests/SwiftTermTests/MetalRowCacheTests.swift
+@@ -430,6 +430,41 @@ struct MetalRowCacheTests {
+         await expectParity(harness, with: attribute)
+     }
+ 
++    /// A TUI repaints its status block in place every frame, rewriting lines
++    /// whose cells come out the same. Those rows keep their draw data; a row
++    /// whose cells did change is still rebuilt, and the result matches a
++    /// frame built from scratch.
++    @Test(.enabled(if: MetalRowCacheTests.metalIsUsable)) func rowsRepaintedWithTheSameCellsAreReused() async throws {
++        let harness = try #require(Harness())
++        let rows = harness.screenRows
++        fill(harness, lines: Self.corpus, count: rows)
++        _ = try #require(await harness.frame())
++
++        // Rows 2 to 6 cleared and written again, inside synchronized output.
++        var repaint = "\u{1b}[?2026h"
++        for index in 1...5 {
++            repaint += "\u{1b}[\(index + 1);1H\u{1b}[2K\(index % 10) " + Self.corpus[index % Self.corpus.count]
++        }
++        repaint += "\u{1b}[?2026l"
++        harness.view.feed(text: repaint)
++        let same = try #require(await harness.frame())
++        #expect(same.rebuilt == 0)
++        #expect(same.cached == rows)
++        await expectParity(harness, with: same)
++
++        // The same repaint with one row's text changed rebuilds that row only.
++        harness.view.feed(text: repaint.replacingOccurrences(of: "3 " + Self.corpus[3], with: "3 changed"))
++        let changed = try #require(await harness.frame())
++        #expect(changed.rebuilt == 1)
++        await expectParity(harness, with: changed)
++
++        // And one row's colour only.
++        harness.view.feed(text: "\u{1b}[2;1H\u{1b}[2K\u{1b}[35m1 " + Self.corpus[1] + "\u{1b}[0m")
++        let recoloured = try #require(await harness.frame())
++        #expect(recoloured.rebuilt == 1)
++        await expectParity(harness, with: recoloured)
++    }
++
+     /// The cursor is drawn over the rows, not into them: moving it rebuilds
+     /// nothing, and it still draws where it now is.
+     @Test(.enabled(if: MetalRowCacheTests.metalIsUsable)) func movingTheCursorRebuildsNoRow() async throws {
+-- 
+2.55.0
+

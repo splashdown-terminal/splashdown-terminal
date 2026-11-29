@@ -1,0 +1,160 @@
+# Builds Splashdown and publishes a GitHub release. Runs only when started by hand, from the
+# Actions tab or with `gh workflow run release.yml` (add `-f bump=minor` to choose the part),
+# so ordinary pushes to main cost no Actions minutes. Build and run locally with
+# scripts/update-local.sh. The version number comes from the newest v* tag:
+#   - the patch number goes up by default            1.0.0 -> 1.0.1
+#   - a commit message since then with a line that
+#     is only "#minor"                               1.0.1 -> 1.1.0
+#   - the same with "#major"                         1.1.0 -> 2.0.0
+# A higher number written by hand in SplashdownVersion.current (SessionHost.swift) wins.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Which part of the version goes up"
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
+
+permissions:
+  contents: write
+
+# One release at a time, so two runs in a row get two different numbers.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # The image with the Xcode the app is developed with (Swift 6.4). macos-26 stops at
+    # Swift 6.3, which rejects some code that 6.4 accepts.
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      VERSION_FILE: Sources/SplashdownDaemonKit/SessionHost.swift
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Work out the version
+        id: version
+        env:
+          BUMP: ${{ inputs.bump || 'auto' }}
+        run: |
+          set -euo pipefail
+          last="$(git tag --list 'v[0-9]*' --sort=-v:refname | head -n1)"
+          if [ -n "$last" ] && [ "$(git rev-list -n1 "$last")" = "$(git rev-parse HEAD)" ]; then
+            echo "This commit is already released as $last."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          written="$(sed -n 's/.*static let current = "\(.*\)".*/\1/p' "$VERSION_FILE")"
+          if [ -z "$last" ]; then
+            next="$written"
+          else
+            IFS=. read -r major minor patch <<<"${last#v}"
+            if [ "$BUMP" = auto ]; then
+              messages="$(git log "$last..HEAD" --format=%B)"
+              if grep -qx '#major' <<<"$messages"; then BUMP=major
+              elif grep -qx '#minor' <<<"$messages"; then BUMP=minor
+              else BUMP=patch; fi
+            fi
+            case "$BUMP" in
+              major) next="$((major + 1)).0.0" ;;
+              minor) next="$major.$((minor + 1)).0" ;;
+              *)     next="$major.$minor.$((patch + 1))" ;;
+            esac
+            next="$(printf '%s\n' "$next" "$written" | sort -V | tail -n1)"
+          fi
+          echo "Releasing $next (previous: ${last:-none})"
+          echo "version=$next" >> "$GITHUB_OUTPUT"
+          sed -i '' "s/static let current = \".*\"/static let current = \"$next\"/" "$VERSION_FILE"
+
+      - name: Toolchain
+        if: steps.version.outputs.skip != 'true'
+        run: swift --version
+
+      - name: Test
+        if: steps.version.outputs.skip != 'true'
+        # Build and tests take about a minute; a test that hangs must not hold the runner for half an hour.
+        timeout-minutes: 8
+        run: |
+          # Runs the tests; when they take far too long, says where they stand before giving up.
+          swift build --build-tests 2>&1 | tail -3
+          swift test --skip-build --filter SplashdownCoreTests > test.log 2>&1 &
+          pid=$!
+          for i in $(seq 1 150); do kill -0 $pid 2>/dev/null || break; sleep 1; done
+          if kill -0 $pid 2>/dev/null; then
+            echo "=== still running after 150 s; processes:"
+            ps -axo pid,ppid,etime,stat,command | grep -E "swift|git|zsh|bash|/sh |sleep|yes|head|claude|xctest" | grep -vE "ps -axo|grep -E" | cut -c1-220
+            for p in $(pgrep -f "swiftpm-testing-helper|xctest|swift-test"); do
+              echo "=== stacks of $p"
+              sample "$p" 2 2>/dev/null | sed -n '/Call graph:/,/Total number in stack/p' | head -300
+            done
+            pkill -f swiftpm-testing-helper || true
+            sleep 2
+            kill $pid 2>/dev/null || true
+          fi
+          code=0; wait $pid || code=$?
+          grep -E "Test run with|✘" test.log | head -30 || true
+          if [ $code -ne 0 ]; then
+            grep -E "Test .* started" test.log | sed -E 's/.*Test (.*) started.*/\1/' | sort -u > started.txt || true
+            grep -E "(passed|failed) after" test.log | sed -E 's/.*Test (.*) (passed|failed) after.*/\1/' | sort -u > finished.txt || true
+            echo "=== started but not finished:"; comm -23 started.txt finished.txt || true
+            echo "=== last lines:"; tail -20 test.log
+          fi
+          exit $code
+
+      - name: Build the disk image
+        if: steps.version.outputs.skip != 'true'
+        run: scripts/make-dmg.sh
+
+      - name: Check what was built
+        if: steps.version.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          app=dist/Splashdown.app
+          codesign --verify --deep --strict "$app"
+          built="$("$app/Contents/MacOS/splashdownctl" version)"
+          [ "$built" = "$VERSION" ] || { echo "splashdownctl reports $built, expected $VERSION"; exit 1; }
+          for program in Splashdown splashdownctl; do
+            sdk="$(xcrun vtool -show-build "$app/Contents/MacOS/$program" | awk '$1 == "sdk" { print $2 }' | sort -u)"
+            # One line per architecture in a universal program; they must agree.
+            echo "$program: built for SDK $sdk"
+            [ "$sdk" = "14.0" ] || { echo "expected SDK 14.0"; exit 1; }
+            archs="$(lipo -archs "$app/Contents/MacOS/$program")"
+            echo "$program: $archs"
+            for want in arm64 x86_64; do
+              grep -qw "$want" <<<"$archs" || { echo "$program lacks $want"; exit 1; }
+            done
+          done
+          (cd dist && shasum -a 256 -c "Splashdown-$VERSION.dmg.sha256")
+
+      - name: Write the Homebrew cask
+        if: steps.version.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          sum="$(awk '{ print $1 }' "dist/Splashdown-$VERSION.dmg.sha256")"
+          sed -e "s/^  version .*/  version \"$VERSION\"/" \
+              -e "s/^  sha256 .*/  sha256 \"$sum\"/" \
+              packaging/splashdown.rb > dist/splashdown.rb
+          grep -qx "  version \"$VERSION\"" dist/splashdown.rb || { echo "cask version not set"; exit 1; }
+          grep -qx "  sha256 \"$sum\"" dist/splashdown.rb || { echo "cask sha256 not set"; exit 1; }
+          cat dist/splashdown.rb
+
+      - name: Publish the release
+        if: steps.version.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" \
+            "dist/Splashdown-$VERSION.dmg" "dist/Splashdown-$VERSION.dmg.sha256" "dist/splashdown.rb" \
+            --target "$GITHUB_SHA" --title "Splashdown $VERSION" --generate-notes

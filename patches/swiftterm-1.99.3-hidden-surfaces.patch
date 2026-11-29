@@ -1,0 +1,141 @@
+diff --git a/Sources/SwiftTerm/Apple/Metal/MetalTerminalRenderer.swift b/Sources/SwiftTerm/Apple/Metal/MetalTerminalRenderer.swift
+index 9fca7cc..7fc12c4 100644
+--- a/Sources/SwiftTerm/Apple/Metal/MetalTerminalRenderer.swift
++++ b/Sources/SwiftTerm/Apple/Metal/MetalTerminalRenderer.swift
+@@ -1082,7 +1082,8 @@ final class MetalTerminalRenderer {
+     private static let profileLog = OSLog(subsystem: "org.tirania.SwiftTerm", category: "MetalProfile")
+     private static let profileEnabled = ProcessInfo.processInfo.environment["SWIFTTERM_PROFILE"] == "1"
+ #endif
+-    private let renderSurface: (any MetalRenderSurface)?
++    /// Replaced only through `retarget(_:)`, with no frame in flight.
++    private var renderSurface: (any MetalRenderSurface)?
+     private let device: MTLDevice
+     private let commandQueue: MTLCommandQueue
+     private let textPipeline: MTLRenderPipelineState
+@@ -1253,6 +1254,13 @@ final class MetalTerminalRenderer {
+     private var kittyTextureFailures: Set<UInt32> = []
+ #endif
+ 
++    /// Draws into `surface` from the next frame on, keeping pipelines, atlases and caches. The surface
++    /// must belong to a target on this renderer's device, and no frame may be in flight
++    /// (`TerminalRenderOwner.retargetMetalRenderer`).
++    func retarget(to surface: (any MetalRenderSurface)?) {
++        renderSurface = surface
++    }
++
+     @MainActor
+     init(target: any MetalRenderTarget) throws {
+         guard let device = target.renderDevice ?? MTLCreateSystemDefaultDevice() else {
+diff --git a/Sources/SwiftTerm/Apple/TerminalRenderOwner.swift b/Sources/SwiftTerm/Apple/TerminalRenderOwner.swift
+index 3b2645c..81d0168 100644
+--- a/Sources/SwiftTerm/Apple/TerminalRenderOwner.swift
++++ b/Sources/SwiftTerm/Apple/TerminalRenderOwner.swift
+@@ -843,6 +843,17 @@ final class TerminalRenderOwner: Sendable {
+         }
+     }
+ 
++    /// Points the current renderer at another surface once it is idle. False when it stayed busy.
++    func retargetMetalRenderer (_ surface: (any MetalRenderSurface)?) -> Bool {
++        precondition(currentSession()?.terminal.terminalLock.isLockedByCurrentThread != true,
++                     "Metal retargeting cannot wait while the terminal lock is held")
++        return withRenderState { state in
++            guard let renderer = state.renderer, renderer.waitForIdle() else { return false }
++            renderer.retarget(to: surface)
++            return true
++        }
++    }
++
+     var hasMetalRenderer: Bool {
+         withRenderState { $0.renderer != nil }
+     }
+diff --git a/Sources/SwiftTerm/Mac/MacTerminalView.swift b/Sources/SwiftTerm/Mac/MacTerminalView.swift
+index 28588b7..25894f9 100644
+--- a/Sources/SwiftTerm/Mac/MacTerminalView.swift
++++ b/Sources/SwiftTerm/Mac/MacTerminalView.swift
+@@ -365,6 +365,8 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
+     /// last frame. When `viewDidMoveToWindow` fires with a different window,
+     /// we rebuild the MTKView so a fresh CAMetalLayer binds to it.
+     private weak var metalBoundWindow: NSWindow?
++    /// The surface was swapped for an empty one while the view was out of every window.
++    private var metalSurfaceParked = false
+     /// Controls how the Metal renderer builds GPU buffers each frame.
+     ///
+     /// The default is ``MetalBufferingMode/perRowPersistent``, which caches
+@@ -696,6 +698,7 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
+         metalView = nil
+         metalDrawDelegate = nil
+         metalBoundWindow = nil
++        metalSurfaceParked = false
+         updateBackingLayerBackground()
+         if let caretView = caretView {
+             caretView.isHidden = false
+@@ -854,6 +857,42 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
+         }
+     }
+ 
++    /// A view out of every window would keep its surface's drawables, three of the view's full size,
++    /// for nothing. They go with the surface: the renderer, with its pipelines, atlases and caches,
++    /// moves to a new surface that has none yet and gets them at the first frame once shown again.
++    private func parkMetalSurface() {
++        guard useMetalRenderer, !metalSurfaceParked, let oldView = metalView as? TerminalMetalLayerView,
++              let device = oldView.renderDevice else { return }
++        let newView = makeMetalView(frame: oldView.frame, device: device)
++        guard renderOwner.retargetMetalRenderer(newView.detachedRenderSurface) else { return }
++        let newDrawDelegate = bindSurface(newView)
++        insertMetalView(newView, replacing: oldView)
++        unbindSurface(oldView)
++        oldView.removeFromSuperview()
++        metalView = newView
++        metalDrawDelegate = newDrawDelegate
++        metalSurfaceParked = true
++    }
++
++    /// Shown again after `parkMetalSurface`: the surface has nothing on it yet, so a frame is drawn
++    /// at once instead of on the next tick. It is presented when the GPU is done, so the first
++    /// composite can still show the empty layer for one frame, as after `rebindMetalRendererToWindow`.
++    private func drawParkedSurface() {
++        guard let surface = metalView else { return }
++        if let layerView = surface as? TerminalMetalLayerView {
++            layerView.renderContentsScale = metalRenderingScaleFactor()
++        }
++        if refreshSnapshotForMetal() {
++            if surface.needsExternalDrawCall {
++                renderOwner.renderMetal()
++            } else if let frame = surface.acquireDrawableFrame() {
++                renderOwner.renderMetal(frame: frame)
++            }
++            renderOwner.discardPreparedMetalSnapshot()
++        }
++        surface.requestDisplay()
++    }
++
+     /// Swaps in a fresh MTKView (and therefore a fresh CAMetalLayer) bound
+     /// to the current window's CAContext.
+     ///
+@@ -960,6 +999,7 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
+         metalView = nil
+         metalDrawDelegate = nil
+         metalBoundWindow = nil
++        metalSurfaceParked = false
+         useMetalRenderer = false
+         if let caretView = caretView {
+             caretView.isHidden = false
+@@ -1064,6 +1104,7 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
+         if window == nil {
+ #if canImport(MetalKit)
+             stopRenderLoop()
++            parkMetalSurface()
+ #endif
+             stopWindowMouseMovedFallback()
+             stopSelectionAutoScrollTimer()
+@@ -1079,7 +1120,10 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
+         guard useMetalRenderer, let currentWindow = window else { return }
+         if currentWindow !== metalBoundWindow {
+             rebindMetalRendererToWindow(currentWindow)
++        } else if metalSurfaceParked {
++            drawParkedSurface()
+         }
++        metalSurfaceParked = false
+         startRenderLoopIfNeeded()
+ #endif
+     }

@@ -1,0 +1,21 @@
+diff --git a/Sources/SwiftTerm/Mac/MacTerminalView.swift b/Sources/SwiftTerm/Mac/MacTerminalView.swift
+index 25894f9..bfa6c77 100644
+--- a/Sources/SwiftTerm/Mac/MacTerminalView.swift
++++ b/Sources/SwiftTerm/Mac/MacTerminalView.swift
+@@ -625,6 +625,16 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
+     }
+ 
+ #if canImport(MetalKit)
++    /// Runs one frame now: refreshes the snapshot the Core Graphics draw paints from and applies
++    /// what the frame implies, without waiting for the frame driver, which is paused while the
++    /// window is not visible. For a host that draws the view into a bitmap by calling `draw`:
++    /// without this, a Core Graphics view whose window is off screen or covered draws an empty
++    /// terminal. Under the Metal render loop it only signals the loop, as any tick does.
++    @MainActor
++    public func prepareFrameNow() {
++        frameTick()
++    }
++
+     /// Enables or disables GPU-accelerated rendering via Metal.
+     ///
+     /// When enabled, the terminal view replaces its CoreGraphics rendering

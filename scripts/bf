@@ -1,0 +1,967 @@
+#!/usr/bin/env python3
+"""bf: start a private copy of Splashdown built from this checkout, look at it and drive it.
+
+Made for AI agents (and people) working on the code: one command to build and start, one to get a
+picture, one to read what is on screen as text. `scripts/bf help` lists everything; docs/AGENT-TOOLS.md
+explains it.
+
+What it never does: touch the installed Splashdown, its sessions, its Keychain item or your shell files.
+Every copy it starts has its own folder, its own HOME and a file in place of the Keychain, and the
+app refuses to open its automation socket for the real Splashdown folder anyway (`AutomationGate`).
+Pictures are drawn by the app itself, of its own window only: no Screen Recording permission, and
+nothing else on the screen can end up in one.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+BASE = "/tmp/splashdown-dev-%d" % os.getuid()
+DEMO = os.path.join(ROOT, "scripts", "demo")
+# Kept out of what `state` prints unless asked for by name: it is the Mac's real clipboard.
+PRIVATE_KEYS = ("clipboard",)
+SUMMARY_KEYS = ("connected", "activeContext", "contexts", "focusedName", "keyboardSession", "panes", "panel", "sheet",
+                "dropdown", "showSearch", "showOverview", "showPrompts", "settingsTab", "settingsWindow", "toast", "theme",
+                "statusBar", "configProblems", "frame")
+SESSION_KEYS = ("name", "kind", "runState", "agentState", "activity", "subtitle", "branch", "cwd")
+
+
+def die(message, code=1):
+    sys.stderr.write("bf: %s\n" % message)
+    sys.exit(code)
+
+
+# --- Instances -------------------------------------------------------------------------------
+
+class Instance:
+    def __init__(self, name):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,40}", name):
+            die("an instance name is letters, digits, '.', '_' and '-' (at most 41): %r" % name)
+        self.name = name
+        self.dir = os.path.join(BASE, name)
+        self.sock = os.path.join(self.dir, "auto.sock")
+        self.state_dir = os.path.join(self.dir, "state")
+        self.home = os.path.join(self.dir, "home")
+        self.shots = os.path.join(self.dir, "shots")
+        self.pid_file = os.path.join(self.dir, "watchdog.pid")
+        self.app_pid_file = os.path.join(self.dir, "app.pid")
+        self.used_file = os.path.join(self.dir, "last-used")
+        self.info_file = os.path.join(self.dir, "instance.json")
+        self.log = os.path.join(self.dir, "app.log")
+
+    def info(self):
+        try:
+            with open(self.info_file) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def watchdog(self):
+        """The pid of this instance's watchdog if it is alive and really ours, else 0."""
+        try:
+            with open(self.pid_file) as f:
+                pid = int(f.read().strip())
+        except (OSError, ValueError):
+            return 0
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return 0
+        # A pid from an old file may belong to something else by now.
+        command = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True).stdout
+        return pid if ("__watchdog__" in command and self.dir in command) else 0
+
+    def app(self):
+        """The pid of this instance's app if it is alive and really the program this instance started, else 0.
+        Needed when the watchdog is gone but an on-screen copy (which does not watch its parent) is not."""
+        try:
+            with open(self.app_pid_file) as f:
+                pid = int(f.read().strip())
+            os.kill(pid, 0)
+        except (OSError, ValueError):
+            return 0
+        command = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True).stdout.strip()
+        expected = os.path.join(self.info().get("bin", "\0"), "Splashdown")
+        return pid if command == expected else 0
+
+    def touch(self):
+        # Written beside and moved into place, so the watchdog never reads a half-written time.
+        try:
+            with open(self.used_file + ".new", "w") as f:
+                f.write(str(time.time()))
+            os.replace(self.used_file + ".new", self.used_file)
+        except OSError:
+            pass
+
+    def env(self, extra=None):
+        """A clean environment: nothing of the developer's terminal, and nothing that points at the live Splashdown."""
+        parent = os.environ
+        env = {key: parent[key] for key in ("USER", "LOGNAME", "TMPDIR", "LANG") if key in parent}
+        env.setdefault("LANG", "en_US.UTF-8")
+        env.update({
+            "HOME": self.home,
+            "CFFIXED_USER_HOME": self.home,
+            "SHELL": "/bin/zsh",
+            "PATH": "%s/bin:/usr/bin:/bin:/usr/sbin:/sbin" % self.home,
+            "SPLASHDOWN_HOME": self.state_dir,
+            "SPLASHDOWN_SECRETS_FILE": os.path.join(self.dir, "secrets.json"),
+            "SPLASHDOWN_ZSHRC": os.path.join(self.home, ".zshrc"),
+        })
+        env.update(extra or {})
+        return env
+
+
+def default_name():
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(ROOT)).strip("-.") or "dev"
+    return name[:41]
+
+
+def ensure_base():
+    """The folder all instances live in: ours alone, so no other user can plant a socket or read a picture."""
+    try:
+        os.mkdir(BASE, 0o700)
+    except FileExistsError:
+        pass
+    info = os.lstat(BASE)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        die("%s exists and is not a folder of yours; remove it or check who made it" % BASE)
+    if info.st_mode & 0o077:
+        os.chmod(BASE, 0o700)
+
+
+def instances():
+    try:
+        names = sorted(os.listdir(BASE))
+    except OSError:
+        return []
+    return [Instance(n) for n in names if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,40}", n) and os.path.isdir(os.path.join(BASE, n))]
+
+
+def running(instance):
+    return instance.watchdog() != 0 and os.path.exists(instance.sock)
+
+
+def need(instance):
+    ensure_base()
+    if not running(instance):
+        others = [i.name for i in instances() if running(i)]
+        hint = (" Running: %s (pick one with -n)." % ", ".join(others)) if others else ""
+        die("no dev copy named %r is running. Start one with: scripts/bf up%s" % (instance.name, hint))
+    instance.touch()
+    return instance
+
+
+# --- The automation socket -------------------------------------------------------------------
+
+def call(instance, request, timeout=12):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        s.connect(instance.sock)
+        s.sendall((json.dumps(request) + "\n").encode())
+        data = b""
+        while not data.endswith(b"\n"):
+            chunk = s.recv(1 << 16)
+            if not chunk:
+                break
+            data += chunk
+    except OSError as error:
+        die("the dev copy %r did not answer (%s). See: scripts/bf log" % (instance.name, error))
+    finally:
+        s.close()
+    try:
+        return json.loads(data or b"{}")
+    except ValueError:
+        die("the dev copy sent something that is not JSON: %r" % data[:200])
+
+
+def try_call(instance, request):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(3)
+    try:
+        s.connect(instance.sock)
+        s.sendall((json.dumps(request) + "\n").encode())
+        data = b""
+        while not data.endswith(b"\n"):
+            chunk = s.recv(1 << 16)
+            if not chunk:
+                break
+            data += chunk
+        return json.loads(data or b"{}")
+    except (OSError, ValueError):
+        return None
+    finally:
+        s.close()
+
+
+def scrub(value):
+    if isinstance(value, dict):
+        return {k: v for k, v in value.items() if k not in PRIVATE_KEYS}
+    return value
+
+
+def show(value):
+    print(json.dumps(value, indent=1, ensure_ascii=False, sort_keys=True))
+
+
+def check(reply, what):
+    if reply.get("ok") is False or "error" in reply:
+        die("%s failed%s" % (what, (": " + str(reply["error"])) if "error" in reply else ""))
+    return reply
+
+
+# --- up / down -------------------------------------------------------------------------------
+
+def build(instance):
+    env = dict(os.environ)
+    # A shell inside Splashdown points at the live service; nothing started here may reach it.
+    env.pop("SPLASHDOWN_SOCKET", None)
+    env.pop("SPLASHDOWN_SESSION_ID", None)
+    for product in ("Splashdown", "splashdownctl"):
+        result = subprocess.run(["swift", "build", "--product", product], cwd=ROOT, env=env, capture_output=True, text=True)
+        if result.returncode != 0:
+            lines = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout + result.stderr).splitlines()
+            errors = [line for line in lines if "error:" in line and not line.startswith("error: SwiftCompile")]
+            sys.stderr.write("\n".join(errors or lines[-30:]) + "\n")
+            # A copy still running would be the build from before the change: looking at it now misleads.
+            if instance.watchdog():
+                stop(instance, keep=True)
+                die("the build failed; the running copy %r (an older build) was stopped" % instance.name)
+            die("the build failed")
+    return subprocess.run(["swift", "build", "--show-bin-path"], cwd=ROOT, env=env, capture_output=True, text=True).stdout.strip()
+
+
+def stop(instance, keep=False):
+    pid = instance.watchdog()
+    if pid:
+        os.kill(pid, signal.SIGTERM)
+        for _ in range(100):
+            if not instance.watchdog():
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(pid, signal.SIGKILL)
+    # An app whose watchdog is gone (killed outright): an on-screen copy does not end by itself then.
+    orphan = instance.app()
+    if orphan:
+        os.kill(orphan, signal.SIGTERM)
+        for _ in range(30):
+            if not instance.app():
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(orphan, signal.SIGKILL)
+        try:
+            subprocess.run([os.path.join(instance.info().get("bin", ""), "splashdownctl"), "stop", "--kill-sessions"],
+                           env=instance.env(), capture_output=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if not keep and os.path.isdir(instance.dir) and os.path.realpath(instance.dir).startswith(os.path.realpath(BASE) + os.sep):
+        # Everything but the pictures: one taken a moment ago is often read after the copy was stopped.
+        for entry in os.listdir(instance.dir):
+            path = os.path.join(instance.dir, entry)
+            if entry == "shots":
+                continue
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+
+
+# Settings of the copy itself that `bf up --env` may not change: they are what keeps it apart from the real Splashdown.
+FIXED_ENV = ("SPLASHDOWN_HOME", "SPLASHDOWN_AUTOMATION", "SPLASHDOWN_ALLOW_AUTOMATION", "SPLASHDOWN_SECRETS_FILE", "SPLASHDOWN_ZSHRC",
+             "SPLASHDOWN_SOCKET", "SPLASHDOWN_SESSION_ID", "SPLASHDOWN_EXIT_WITH_PID", "SPLASHDOWN_TEST_MODE", "SPLASHDOWN_BACKGROUND")
+
+
+def parse_env(items):
+    result = {}
+    for item in items or []:
+        match = re.fullmatch(r"(SPLASHDOWN_[A-Z0-9_]+|SWIFTTERM_[A-Z0-9_]+)=(.*)", item, re.S)
+        if not match:
+            die("--env takes SPLASHDOWN_NAME=value (or SWIFTTERM_NAME=value): %r" % item)
+        if match.group(1) in FIXED_ENV:
+            die("%s is set by bf itself and cannot be changed" % match.group(1))
+        result[match.group(1)] = match.group(2)
+    return result
+
+
+def watchdog(instance, bin_dir, visible, idle_minutes):
+    """Runs detached as the app's parent. Ends the app and its service when asked to (`bf down`), when the
+    app quits, or when no `bf` command has used the copy for `idle_minutes`, so nothing is left running."""
+    app = None
+
+    def finish(*_):
+        ctl = os.path.join(bin_dir, "splashdownctl")
+        try:
+            subprocess.run([ctl, "stop", "--kill-sessions"], env=instance.env(), capture_output=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        if app is not None and app.poll() is None:
+            app.terminate()
+            try:
+                app.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                app.kill()
+        # Only what is still this watchdog's: a later `bf up` of the same name has files of its own by now.
+        try:
+            with open(instance.pid_file) as f:
+                mine = f.read().strip() == str(os.getpid())
+        except OSError:
+            mine = False
+        for path in (instance.pid_file, instance.app_pid_file, instance.sock) if mine else ():
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, finish)
+    signal.signal(signal.SIGINT, finish)
+    with open(instance.pid_file, "w") as f:
+        f.write(str(os.getpid()))
+    extra = dict(instance.info().get("env", {}))
+    extra.update({
+        "SPLASHDOWN_AUTOMATION": instance.sock,
+        # The service the app starts ends when this watchdog does, even if it is killed outright.
+        "SPLASHDOWN_EXIT_WITH_PID": str(os.getpid()),
+    })
+    if visible:
+        extra.update({"SPLASHDOWN_BACKGROUND": "1", "SPLASHDOWN_ALLOW_AUTOMATION": "1"})
+    else:
+        # Test mode: no Dock icon, never takes the keyboard, window parked off screen. It also ends
+        # itself when its parent (this watchdog) goes away.
+        extra["SPLASHDOWN_TEST_MODE"] = "1"
+    log = open(instance.log, "ab")
+    app = subprocess.Popen([os.path.join(bin_dir, "Splashdown")], env=instance.env(extra), stdin=subprocess.DEVNULL,
+                           stdout=log, stderr=log, cwd=instance.home)
+    with open(instance.app_pid_file, "w") as f:
+        f.write(str(app.pid))
+    while app.poll() is None:
+        time.sleep(2)
+        try:
+            with open(instance.used_file) as f:
+                used = float(f.read().strip() or 0)
+        except (OSError, ValueError):
+            used = 0
+        # A time that cannot be read is no reason to stop.
+        if idle_minutes > 0 and used > 0 and time.time() - used > idle_minutes * 60:
+            break
+    finish()
+
+
+def git(cwd, *arguments):
+    subprocess.run(["git", "-c", "user.name=demo", "-c", "user.email=demo@example.com"] + list(arguments), cwd=cwd,
+                   capture_output=True, env={"PATH": "/usr/bin:/bin", "HOME": cwd, "GIT_CONFIG_NOSYSTEM": "1"})
+
+
+def seed_demo(instance, bin_dir):
+    """A believable workspace: four stand-in agents in different states, a service, shells, two repositories."""
+    work = os.path.join(instance.home, "work")
+    for repo in ("checkout-api", "web"):
+        path = os.path.join(work, repo)
+        os.makedirs(path, exist_ok=True)
+        with open(os.path.join(path, "README.md"), "w") as f:
+            f.write("# %s\n" % repo)
+        git(path, "init", "-q", "-b", "main")
+        git(path, "add", ".")
+        git(path, "commit", "-qm", "init")
+        git(path, "checkout", "-q", "-b", "feature/checkout-v2")
+    with open(os.path.join(work, "web", "notes.txt"), "w") as f:
+        f.write("uncommitted\n")
+    ctl = os.path.join(bin_dir, "splashdownctl")
+    agent = os.path.join(DEMO, "agent.sh")
+    service = os.path.join(DEMO, "service.sh")
+    api, web = os.path.join(work, "checkout-api"), os.path.join(work, "web")
+    sessions = [
+        ["--agent", "claude", "--name", "Claude · checkout-api", "--cwd", api, "--", "STEP=0.2 '%s' permission 'Add retry with backoff to createOrder'" % agent],
+        ["--agent", "claude", "--name", "Claude · web", "--cwd", web, "--", "STEP=0.3 '%s' work 'Build the new checkout form'" % agent],
+        ["--agent", "codex", "--name", "Codex · payments", "--cwd", api, "--", "STEP=0.2 '%s' question 'Write the refunds migration'" % agent],
+        ["--agent", "gemini", "--name", "Gemini · infra", "--cwd", web, "--", "STEP=0.2 '%s' finish 'Tidy the Helm values'" % agent],
+        # No port: a demo must not sit on ports a real dev server may want.
+        ["--kind", "service", "--name", "api logs", "--cwd", api, "--", "RATE=2 '%s' checkout-api" % service],
+        ["--kind", "shell", "--name", "api shell", "--cwd", api],
+        ["--kind", "shell", "--name", "scratch", "--cwd", work],
+    ]
+    for arguments in sessions:
+        subprocess.run([ctl, "new"] + arguments, env=instance.env(), capture_output=True, timeout=10)
+    call(instance, {"cmd": "seed", "todos": ["Review the payments refund PR", "Bump node to 22 in web"],
+                    "prompts": [["Review", "Review the diff on this branch for bugs.", "Examples"]]})
+    # The sessions reach the app a moment after the service made them, and each new one takes the keyboard.
+    deadline = time.time() + 10
+    while time.time() < deadline and len(call(instance, {"cmd": "state"}).get("sessions", [])) < len(sessions):
+        time.sleep(0.1)
+    time.sleep(0.3)
+    call(instance, {"cmd": "select", "name": "api shell"})
+
+
+def cmd_up(args):
+    instance = Instance(args.name)
+    extra_env = parse_env(args.env)
+    ensure_base()
+    if len(instance.sock.encode()) > 100:
+        die("the socket path is too long for macOS (%s); pick a shorter name with -n" % instance.sock)
+    # One `bf up` at a time for a name: two at once would each start an app on the same folder.
+    import fcntl
+    lock = open(os.path.join(BASE, "." + instance.name + ".lock"), "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    bin_dir = build(instance) if not args.no_build else subprocess.run(
+        ["swift", "build", "--show-bin-path"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    if not os.access(os.path.join(bin_dir, "Splashdown"), os.X_OK):
+        die("no built app in %s" % bin_dir)
+    stop(instance, keep=args.keep)
+    for folder in (instance.dir, instance.state_dir, instance.home, os.path.join(instance.home, "bin"), instance.shots):
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+    zshrc = os.path.join(instance.home, ".zshrc")
+    if not os.path.exists(zshrc):
+        with open(zshrc, "w") as f:
+            f.write("PROMPT='%F{111}%1~%f %F{245}❯%f '\n")
+    config = os.path.join(instance.state_dir, "config")
+    if not os.path.exists(config):
+        with open(config, "w") as f:
+            # Every toolbar button, so each can be clicked (Inbox and Todos are hidden by default).
+            f.write("toolbar-hidden =\n" if not args.defaults else "")
+    with open(instance.info_file, "w") as f:
+        json.dump({"root": ROOT, "bin": bin_dir, "visible": args.visible, "started": time.time(), "env": extra_env}, f)
+    instance.touch()
+    try:
+        os.unlink(instance.sock)
+    except OSError:
+        pass
+
+    # Detach the watchdog: it must outlive this command and be the app's parent.
+    if os.fork() == 0:
+        lock.close()
+        os.setsid()
+        if os.fork() != 0:
+            os._exit(0)
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(null, fd)
+        # Named in its own arguments so `ps` shows whose watchdog this is (see Instance.watchdog).
+        os.execv(sys.executable, [sys.executable, os.path.realpath(__file__), "__watchdog__", instance.dir, bin_dir,
+                                  "1" if args.visible else "0", str(args.idle)])
+    os.wait()
+
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        state = try_call(instance, {"cmd": "state"}) if os.path.exists(instance.sock) else None
+        if state and state.get("connected"):
+            break
+        time.sleep(0.1)
+    else:
+        tail = ""
+        try:
+            with open(instance.log) as f:
+                tail = "".join(f.readlines()[-15:])
+        except OSError:
+            pass
+        stop(instance, keep=True)
+        die("the app did not start within 30 s.\n%s" % tail)
+    if args.size:
+        w, h = parse_size(args.size)
+        call(instance, {"cmd": "resize", "width": w, "height": h})
+    if args.demo:
+        seed_demo(instance, bin_dir)
+    print("Splashdown dev copy %r is up (%s, built from %s)." % (
+        instance.name, "on screen, behind other windows" if args.visible else "off screen", ROOT))
+    print("Look:  scripts/bf shot      scripts/bf ui      scripts/bf state")
+    print("Stop:  scripts/bf down      (stops by itself after %d min without a bf command)" % args.idle)
+
+
+def parse_size(text):
+    match = re.fullmatch(r"(\d{3,5})[xX×](\d{3,5})", text)
+    if not match:
+        die("a size is WIDTHxHEIGHT in points, for example 1320x840")
+    return float(match.group(1)), float(match.group(2))
+
+
+def cmd_down(args):
+    # --all: the copies built from this checkout. Other worktrees' copies belong to other sessions.
+    targets = [i for i in instances() if i.info().get("root") in (ROOT, None)] if args.all else [Instance(args.name)]
+    for instance in targets:
+        was = running(instance) or os.path.isdir(instance.dir)
+        stop(instance, keep=args.keep)
+        if was:
+            print("stopped %s" % instance.name)
+    if not targets:
+        print("nothing is running")
+
+
+def cmd_list(args):
+    found = False
+    for instance in instances():
+        if not running(instance):
+            continue
+        found = True
+        info = instance.info()
+        print("%-28s %s  built from %s" % (instance.name, "on screen " if info.get("visible") else "off screen", info.get("root", "?")))
+    if not found:
+        print("no dev copies are running")
+
+
+# --- Looking ---------------------------------------------------------------------------------
+
+def cmd_state(args):
+    instance = need(Instance(args.name))
+    state = call(instance, {"cmd": "state"})
+    if args.keys:
+        picked = {}
+        for key in args.keys:
+            if key not in state:
+                die("state has no %r. Keys: %s" % (key, " ".join(sorted(k for k in state if k not in PRIVATE_KEYS))))
+            picked[key] = state[key]
+        show(picked if len(picked) > 1 else next(iter(picked.values())))
+    elif args.all:
+        show(scrub(state))
+    else:
+        summary = {key: state[key] for key in SUMMARY_KEYS if key in state and state[key] not in ("", [], {}, False, 0)}
+        summary["sessions"] = [{k: s[k] for k in SESSION_KEYS if s.get(k) not in ("", None)} for s in state.get("sessions", [])]
+        summary["inbox"] = state.get("actions", [])
+        show(summary)
+        print("(a summary; `bf state --all` prints every key, `bf state KEY…` only those)", file=sys.stderr)
+
+
+def image_size(path):
+    out = subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", path], capture_output=True, text=True).stdout
+    width = re.search(r"pixelWidth: (\d+)", out)
+    height = re.search(r"pixelHeight: (\d+)", out)
+    return (int(width.group(1)), int(height.group(1))) if width and height else (0, 0)
+
+
+def cmd_shot(args):
+    instance = need(Instance(args.name))
+    window = args.window
+    state = call(instance, {"cmd": "state"})
+    if window == "settings" and not state.get("settingsWindow"):
+        die("the settings window is not open. Open it with: scripts/bf settings [TAB]")
+    if args.out and (os.sep in args.out or args.out.endswith(".png")):
+        path = os.path.abspath(args.out)
+    else:
+        os.makedirs(instance.shots, mode=0o700, exist_ok=True)
+        number = len([n for n in os.listdir(instance.shots) if n.endswith(".png")]) + 1
+        label = re.sub(r"[^A-Za-z0-9._-]+", "-", args.out or window).strip("-") or window
+        path = os.path.join(instance.shots, "%03d-%s.png" % (number, label))
+    if not args.now:
+        time.sleep(0.35)  # let a panel that is sliding in arrive
+    frames, listing = {}, {}
+    if args.crop:
+        listing = call(instance, {"cmd": "ids"})
+        frames = listing.get("frames", {})
+        if args.crop not in frames:
+            die("nothing on screen is named %r. See: scripts/bf ui" % args.crop)
+        window = frames[args.crop].get("window", window)
+    reply = call(instance, {"cmd": "snapshot", "path": path, "window": window})
+    if not reply.get("ok") or not os.path.exists(path):
+        die("the app could not draw its %s window" % window)
+    if args.crop:
+        x, y, w, h = frames[args.crop]["frame"]
+        size = state.get("frame", [0, 0, 0, 0])
+        pixels = image_size(path)
+        content = listing.get("windows", {}).get(window)
+        points = content[0] if content else (size[2] or 1)
+        scale = pixels[0] / points if points else 1
+        pad = args.pad
+        left, top = max(0, (x - pad) * scale), max(0, (y - pad) * scale)
+        cw, ch = min(pixels[0] - left, (w + 2 * pad) * scale), min(pixels[1] - top, (h + 2 * pad) * scale)
+        if cw < 1 or ch < 1:
+            die("%r is outside the window" % args.crop)
+        subprocess.run(["sips", "-c", str(int(ch)), str(int(cw)), "--cropOffset", str(int(top)), str(int(left)), path],
+                       capture_output=True)
+    if args.max > 0:
+        pixels = image_size(path)
+        if max(pixels) > args.max:
+            subprocess.run(["sips", "-Z", str(args.max), path], capture_output=True)
+    print(path)
+    if window == "main" and state.get("settingsWindow") and not args.crop:
+        print("(the settings window is open too: scripts/bf shot --window settings)", file=sys.stderr)
+
+
+def outline(nodes, depth=0, lines=None):
+    lines = [] if lines is None else lines
+    for node in nodes:
+        parts = [node.get("role", "")]
+        if node.get("id"):
+            parts.append("#" + node["id"])
+        for key in ("label", "value"):
+            text = node.get(key)
+            if text:
+                text = " ".join(str(text).split())
+                parts.append(json.dumps(text[:160] + ("…" if len(text) > 160 else ""), ensure_ascii=False))
+        if node.get("disabled"):
+            parts.append("(disabled)")
+        if node.get("focused"):
+            parts.append("(has the keyboard)")
+        frame = node.get("frame")
+        if frame:
+            parts.append("@%d,%d %d×%d" % tuple(int(round(v)) for v in frame))
+        lines.append("  " * depth + " ".join(p for p in parts if p))
+        outline(node.get("children", []), depth + 1, lines)
+    return lines
+
+
+def cmd_ui(args):
+    instance = need(Instance(args.name))
+    reply = call(instance, {"cmd": "tree", "window": args.window})
+    if "error" in reply:
+        die("this build has no `tree` command (%s); use: scripts/bf ids" % reply["error"])
+    if not reply.get("ok", True):
+        die("the %s window is not open" % args.window)
+    lines = outline(reply.get("nodes", []))
+    if args.filter:
+        needle = args.filter.lower()
+        lines = [line for line in lines if needle in line.lower()]
+    print("\n".join(lines) if lines else "(nothing%s)" % (" matches" if args.filter else " is on screen"))
+    print("(window %r, %s points; #names can be clicked with `bf click NAME`; positions are x,y from the top-left)" % (
+        args.window, "×".join(str(int(v)) for v in reply.get("size", []))), file=sys.stderr)
+
+
+def cmd_ids(args):
+    instance = need(Instance(args.name))
+    reply = call(instance, {"cmd": "ids"})
+    frames = reply.get("frames")
+    rows = []
+    if frames:
+        for name, entry in frames.items():
+            x, y, w, h = entry["frame"]
+            rows.append((entry.get("window", "main"), name, "@%d,%d %d×%d" % (x, y, w, h)))
+    else:
+        rows = [("main", name, "centre %d,%d" % tuple(point)) for name, point in reply.get("ids", {}).items()]
+    if args.filter:
+        rows = [row for row in rows if args.filter.lower() in row[1].lower()]
+    for window, name, where in sorted(rows):
+        print("%-8s %-44s %s" % (window, name, where))
+
+
+def session_id(instance, name):
+    if not name:
+        return None
+    state = call(instance, {"cmd": "state"})
+    matches = [s for s in state.get("sessions", []) if s.get("name") == name or s.get("id") == name]
+    if not matches:
+        die("no session named %r. Sessions: %s" % (name, ", ".join(s.get("name", "") for s in state.get("sessions", []))))
+    active = [s for s in matches if s.get("context") == state.get("activeContextID")]
+    return (active or matches)[0]["id"]
+
+
+def screen_rows(instance, name, service):
+    request = {"cmd": "daemonScreen" if service else "screen"}
+    identifier = session_id(instance, name)
+    if identifier:
+        request["session"] = identifier
+    rows = call(instance, request).get("rows", [])
+    if not service and not any(row.strip() for row in rows):
+        # Only sessions shown in a pane have a terminal view; the service has the screen of every session.
+        request["cmd"] = "daemonScreen"
+        rows = call(instance, request).get("rows", [])
+    while rows and not rows[-1].strip():
+        rows.pop()
+    return [row.rstrip() for row in rows]
+
+
+def cmd_screen(args):
+    instance = need(Instance(args.name))
+    print("\n".join(screen_rows(instance, args.session, args.service)))
+
+
+def cmd_wait(args):
+    instance = need(Instance(args.name))
+    deadline = time.time() + args.timeout
+    conditions = []
+    for item in args.state or []:
+        if "=" not in item:
+            die("--state takes KEY=VALUE, for example --state panel=actions")
+        conditions.append(tuple(item.split("=", 1)))
+    if not conditions and args.screen is None:
+        die("say what to wait for: --screen TEXT and/or --state KEY=VALUE")
+    while True:
+        ok = True
+        if conditions:
+            state = call(instance, {"cmd": "state"})
+            for key, wanted in conditions:
+                value = state.get(key)
+                text = json.dumps(value) if isinstance(value, (dict, list, bool)) else str(value)
+                ok = ok and text == wanted
+        if ok and args.screen is not None:
+            ok = any(args.screen in row for row in screen_rows(instance, args.session, False))
+        if ok:
+            return
+        if time.time() > deadline:
+            die("timed out after %g s" % args.timeout, code=2)
+        time.sleep(0.1)
+
+
+# --- Driving ---------------------------------------------------------------------------------
+
+KEY_NAMES = {"enter": "return", "ret": "return", "esc": "escape", "backspace": "delete", "command": "cmd", "control": "ctrl",
+             "option": "opt", "alt": "opt", "⌘": "cmd", "⇧": "shift", "⌃": "ctrl", "⌥": "opt"}
+
+
+def cmd_key(args):
+    instance = need(Instance(args.name))
+    for chord in args.chords:
+        parts = [KEY_NAMES.get(p.lower(), p if len(p) == 1 else p.lower()) for p in (chord.split("+") if chord != "+" else ["+"])]
+        parts = [p for p in parts if p != ""] or ["+"]
+        key, mods = parts[-1], parts[:-1]
+        for mod in mods:
+            if mod not in ("cmd", "shift", "ctrl", "opt"):
+                die("unknown modifier %r in %r (cmd, shift, ctrl, opt)" % (mod, chord))
+        if len(key) != 1 and key not in ("return", "tab", "space", "escape", "delete", "left", "right", "up", "down"):
+            die("unknown key %r in %r (a character, or return, tab, space, escape, delete, left, right, up, down)" % (key, chord))
+        if args.window:
+            call(instance, {"cmd": "window", "name": args.window})
+        call(instance, {"cmd": "key", "key": key, "mods": mods})
+        time.sleep(0.05)
+
+
+def cmd_type(args):
+    instance = need(Instance(args.name))
+    if args.window:
+        call(instance, {"cmd": "window", "name": args.window})
+    call(instance, {"cmd": "type", "text": args.text})
+    if args.enter:
+        call(instance, {"cmd": "key", "key": "return", "mods": []})
+
+
+def cmd_click(args):
+    instance = need(Instance(args.name))
+    target = args.target
+    if len(target) == 2 and all(re.fullmatch(r"-?\d+(\.\d+)?", t) for t in target):
+        if args.window:
+            call(instance, {"cmd": "window", "name": args.window})
+        call(instance, {"cmd": "click", "x": float(target[0]), "y": float(target[1]), "count": args.count})
+        return
+    if len(target) != 1:
+        die("click takes a name (see `bf ui`) or X Y")
+    # A control that is still sliding in is not where it was a moment ago: wait until it stands still.
+    deadline, last = time.time() + args.timeout, None
+    while time.time() < deadline:
+        now = call(instance, {"cmd": "ids"}).get("ids", {}).get(target[0])
+        if now is not None and now == last:
+            for _ in range(args.count):
+                check(call(instance, {"cmd": "press", "id": target[0]}), "the click")
+            return
+        last = now
+        time.sleep(0.05)
+    die("nothing on screen is named %r. See: scripts/bf ui" % target[0])
+
+
+def cmd_run(args):
+    instance = need(Instance(args.name))
+    state = call(instance, {"cmd": "state"})
+    known = state.get("shortcuts", {})
+    if args.action is None:
+        for name in sorted(known):
+            print("%-36s %s" % (name, known[name]))
+        return
+    if call(instance, {"cmd": "run", "id": args.action}).get("ok") is False:
+        die("there is no action or command named %r. `scripts/bf run` lists the actions" % args.action)
+
+
+def cmd_select(args):
+    instance = need(Instance(args.name))
+    check(call(instance, {"cmd": "select", "name": args.session}), "selecting %r" % args.session)
+
+
+def cmd_settings(args):
+    instance = need(Instance(args.name))
+    tabs = ("general", "appearance", "toolbar", "layout", "agents", "aliases", "environment", "secrets", "shortcuts", "about")
+    if args.tab == "close":
+        call(instance, {"cmd": "closeSettings"})
+    elif args.tab not in tabs:
+        die("no settings tab %r. Tabs: %s, or close" % (args.tab, ", ".join(tabs)))
+    else:
+        call(instance, {"cmd": "settings", "tab": args.tab})
+
+
+def cmd_resize(args):
+    instance = need(Instance(args.name))
+    w, h = parse_size(args.size)
+    call(instance, {"cmd": "resize", "width": w, "height": h})
+
+
+def cmd_ctl(args):
+    instance = need(Instance(args.name))
+    ctl = os.path.join(instance.info().get("bin", ""), "splashdownctl")
+    if not os.access(ctl, os.X_OK):
+        die("no splashdownctl beside the dev copy")
+    sys.exit(subprocess.run([ctl] + args.arguments, env=instance.env()).returncode)
+
+
+def cmd_raw(args):
+    instance = need(Instance(args.name))
+    try:
+        request = json.loads(args.json)
+    except ValueError as error:
+        die("not JSON: %s" % error)
+    reply = call(instance, request)
+    show(reply if args.clipboard else scrub(reply))
+
+
+def cmd_log(args):
+    instance = Instance(args.name)
+    for label, path in (("app", instance.log), ("service", os.path.join(instance.state_dir, "daemon.log"))):
+        try:
+            with open(path, errors="replace") as f:
+                lines = f.readlines()[-args.lines:]
+        except OSError:
+            continue
+        print("--- %s (%s)" % (label, path))
+        sys.stdout.write("".join(lines))
+
+
+def cmd_path(args):
+    print(Instance(args.name).dir)
+
+
+# --- Command line ----------------------------------------------------------------------------
+
+HELP = """scripts/bf — a private copy of Splashdown for looking at and driving the UI
+
+  Start and stop
+    bf up [--demo] [--size WxH] [--visible] [--keep]   build this checkout, start a fresh copy (replaces a running one)
+    bf down [--all]                                    stop it (--all: every copy of this checkout) and delete its folder
+    bf list                                            the copies that are running
+
+  Look
+    bf shot [NAME] [--window settings] [--crop ID]     a picture of the window; prints the PNG's path (open it with Read)
+    bf ui [FILTER] [--window settings]                 what is on screen as text: every label, button and field
+    bf state [KEY…] [--all]                            what the app thinks: sessions, panels, focus, inbox
+    bf screen [SESSION] [--service]                    the text in a session's terminal
+    bf ids [FILTER]                                    the named controls and where they are
+    bf log                                             the end of the app's and the service's logs
+
+  Drive
+    bf click NAME | X Y [--count 2]                    click a named control, or a point (from the top-left)
+    bf key CHORD…                                      cmd+shift+a  return  escape  ctrl+3
+    bf type TEXT [--enter]                             type into whatever has the keyboard
+    bf run [ACTION]                                    an action by name (new_shell, toggle_inbox…); no name lists them
+    bf select SESSION        bf settings [TAB|close]        bf resize WxH
+    bf wait [--screen TEXT [--session S]] [--state KEY=VALUE] [--timeout 10]
+    bf ctl ARGS…                                       the copy's own splashdownctl (bf ctl new --kind shell --name x)
+    bf raw JSON                                        any automation command (docs/AGENT-TOOLS.md lists them)
+
+  Every command takes -n NAME to pick a copy; the default is named after this checkout's folder.
+  A copy is off screen and silent unless started with --visible. It stops after 30 minutes without use.
+"""
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "__watchdog__":
+        instance = Instance(os.path.basename(sys.argv[2]))
+        watchdog(instance, sys.argv[3], sys.argv[4] == "1", float(sys.argv[5]))
+        return
+    if len(sys.argv) < 2 or sys.argv[1] in ("help", "-h", "--help"):
+        print(HELP)
+        return
+
+    # -n NAME is taken wherever it stands, before or after the command (but not after `ctl`, whose arguments are its own).
+    argv, name = [], os.environ.get("BF_NAME") or default_name()
+    rest = sys.argv[1:]
+    while rest:
+        word = rest.pop(0)
+        if word in ("-n", "--name") and rest:
+            name = rest.pop(0)
+        elif word.startswith("--name="):
+            name = word.split("=", 1)[1]
+        else:
+            argv.append(word)
+            if word in ("ctl", "raw", "type"):
+                argv.extend(rest)
+                break
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("-n", "--name", default=name)
+    parser = argparse.ArgumentParser(prog="bf", add_help=False)
+    sub = parser.add_subparsers(dest="command")
+
+    def add(name, function, **kwargs):
+        p = sub.add_parser(name, parents=[common], add_help=False, **kwargs)
+        p.set_defaults(function=function)
+        return p
+
+    p = add("up", cmd_up)
+    p.add_argument("--demo", action="store_true")
+    p.add_argument("--size")
+    p.add_argument("--visible", action="store_true")
+    p.add_argument("--keep", action="store_true")
+    p.add_argument("--no-build", action="store_true")
+    p.add_argument("--defaults", action="store_true")
+    p.add_argument("--idle", type=float, default=30)
+    p.add_argument("--env", action="append")
+    p = add("down", cmd_down)
+    p.add_argument("--all", action="store_true")
+    p.add_argument("--keep", action="store_true")
+    add("list", cmd_list)
+    p = add("state", cmd_state)
+    p.add_argument("keys", nargs="*")
+    p.add_argument("--all", action="store_true")
+    p = add("shot", cmd_shot)
+    p.add_argument("out", nargs="?")
+    p.add_argument("--window", default="main", choices=["main", "settings"])
+    p.add_argument("--crop")
+    p.add_argument("--pad", type=float, default=12)
+    p.add_argument("--max", type=int, default=1600)
+    p.add_argument("--now", action="store_true")
+    p = add("ui", cmd_ui)
+    p.add_argument("filter", nargs="?")
+    p.add_argument("--window", default="main", choices=["main", "settings"])
+    p = add("ids", cmd_ids)
+    p.add_argument("filter", nargs="?")
+    p = add("screen", cmd_screen)
+    p.add_argument("session", nargs="?")
+    p.add_argument("--service", action="store_true")
+    p = add("wait", cmd_wait)
+    p.add_argument("--screen")
+    p.add_argument("--session")
+    p.add_argument("--state", action="append")
+    p.add_argument("--timeout", type=float, default=10)
+    p = add("key", cmd_key)
+    p.add_argument("chords", nargs="+")
+    p.add_argument("--window", choices=["main", "settings"])
+    p = add("type", cmd_type)
+    p.add_argument("text")
+    p.add_argument("--enter", action="store_true")
+    p.add_argument("--window", choices=["main", "settings"])
+    p = add("click", cmd_click)
+    p.add_argument("target", nargs="+")
+    p.add_argument("--count", type=int, default=1)
+    p.add_argument("--window", choices=["main", "settings"])
+    p.add_argument("--timeout", type=float, default=5)
+    p = add("run", cmd_run)
+    p.add_argument("action", nargs="?")
+    p = add("select", cmd_select)
+    p.add_argument("session")
+    p = add("settings", cmd_settings)
+    p.add_argument("tab", nargs="?", default="general")
+    p = add("resize", cmd_resize)
+    p.add_argument("size")
+    p = add("ctl", cmd_ctl)
+    p.add_argument("arguments", nargs=argparse.REMAINDER)
+    p = add("raw", cmd_raw)
+    p.add_argument("json")
+    p.add_argument("--clipboard", action="store_true")
+    p = add("log", cmd_log)
+    p.add_argument("--lines", type=int, default=40)
+    add("path", cmd_path)
+
+    args = parser.parse_args(argv)
+    # Before anything reads that folder: it must be ours alone (see ensure_base).
+    ensure_base()
+    if not getattr(args, "function", None):
+        print(HELP)
+        sys.exit(2)
+    args.function(args)
+
+
+if __name__ == "__main__":
+    main()

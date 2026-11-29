@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{margin:0}img{max-width:100%}</style>
+</head>
+<body>
+<title>Splashdown Terminal</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+  /* Layout: one left-aligned column of text beside product screenshots; the only colour event is the bridge arc. */
+  :root {
+    --bg: #0b0d12; --bg-raised: #12151d; --line: #232836; --fg: #e9ecf3; --fg-soft: #a4acbd; --fg-faint: #6f778a;
+    --accent: #7fb0ff; --warn: #ffc857; --ok: #5fe0a0;
+    --arc-1: #5fe0c8; --arc-2: #6fb1ff; --arc-3: #b28cff; --arc-4: #ff8fb8;
+    --display: "Space Grotesk", "Avenir Next", "Helvetica Neue", sans-serif;
+    --body: "Inter", -apple-system, "Segoe UI", sans-serif;
+    --mono: "JetBrains Mono", "SF Mono", Menlo, monospace;
+    color-scheme: dark;
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) {
+      --bg: #fbfbfd; --bg-raised: #f1f3f7; --line: #dde1e9; --fg: #171a21; --fg-soft: #4f5666; --fg-faint: #7c8494;
+      --accent: #2459c9; --warn: #9a6400; --ok: #17794a; color-scheme: light;
+    }
+  }
+  :root[data-theme="light"] {
+    --bg: #fbfbfd; --bg-raised: #f1f3f7; --line: #dde1e9; --fg: #171a21; --fg-soft: #4f5666; --fg-faint: #7c8494;
+    --accent: #2459c9; --warn: #9a6400; --ok: #17794a; color-scheme: light;
+  }
+  body { background: var(--bg); color: var(--fg); font-family: var(--body); font-size: 16px; line-height: 1.6; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding-left: max(20px, env(safe-area-inset-left, 0px)); padding-right: max(20px, env(safe-area-inset-right, 0px)); }
+  h1, h2, h3 { font-family: var(--display); text-wrap: balance; margin: 0; letter-spacing: -0.02em; }
+  h1 { font-size: clamp(2.3rem, 6vw, 4.2rem); line-height: 1.02; font-weight: 700; }
+  h2 { font-size: clamp(1.6rem, 3.4vw, 2.4rem); line-height: 1.1; font-weight: 600; }
+  h3 { font-size: 1.15rem; font-weight: 600; letter-spacing: -0.01em; }
+  p { margin: 0; }
+  .lede { font-size: clamp(1.05rem, 2vw, 1.3rem); color: var(--fg-soft); max-width: 40em; }
+  .eyebrow { font-family: var(--mono); font-size: 0.78rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--fg-faint); }
+  a { color: var(--accent); }
+  a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+
+  header.top { display: flex; align-items: center; gap: 12px; padding-block: 22px; }
+  header.top img { width: 36px; height: 36px; }
+  header.top strong { font-family: var(--display); font-size: 1.15rem; }
+  header.top span { margin-left: auto; font-family: var(--mono); font-size: 0.8rem; color: var(--fg-faint); }
+
+  .hero { display: grid; gap: 28px; padding-block: 28px 8px; }
+  .arc { height: 6px; border-radius: 6px; max-width: 220px; background: linear-gradient(90deg, var(--arc-1), var(--arc-2), var(--arc-3), var(--arc-4)); }
+  .install { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+  .cmd { font-family: var(--mono); font-size: 0.9rem; background: var(--bg-raised); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; min-width: 0; overflow-x: auto; white-space: nowrap; max-width: 100%; }
+  .cmd b { color: var(--fg-faint); font-weight: 400; user-select: none; }
+  button.copy { font: 500 0.9rem var(--body); color: var(--bg); background: var(--fg); border: 0; border-radius: 8px; padding: 10px 16px; cursor: pointer; }
+  .note { font-size: 0.9rem; color: var(--fg-faint); }
+
+  figure { margin: 0; }
+  .shot { display: block; width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--line); background: #0b0d12; box-shadow: 0 30px 80px -30px rgba(0, 0, 0, 0.7); }
+  figcaption { font-size: 0.85rem; color: var(--fg-faint); padding-top: 10px; }
+
+  section { padding-block: clamp(44px, 8vw, 88px); border-top: 1px solid var(--line); }
+  .hero + section { border-top: 0; }
+  .split { display: grid; gap: 28px; align-items: center; }
+  .split > * { min-width: 0; }
+  @media (min-width: 900px) {
+    .split { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 56px; }
+    .split.flip > :first-child { order: 2; }
+  }
+  .copy-block { display: grid; gap: 14px; }
+  .copy-block p { color: var(--fg-soft); }
+  ul.plain { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; color: var(--fg-soft); }
+  ul.plain li { padding-left: 20px; position: relative; }
+  ul.plain li::before { content: ""; position: absolute; left: 0; top: 0.72em; width: 8px; height: 2px; background: var(--accent); }
+  kbd { font-family: var(--mono); font-size: 0.82em; background: var(--bg-raised); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 1px 6px; white-space: nowrap; color: var(--fg); }
+
+  .day { display: grid; gap: 18px; }
+  .day p { max-width: 46em; color: var(--fg-soft); }
+  .tally { display: flex; flex-wrap: wrap; gap: 8px; font-family: var(--mono); font-size: 0.82rem; }
+  .tally span { border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; color: var(--fg-soft); }
+  .tally span.need { border-color: var(--warn); color: var(--warn); }
+
+  .grid3 { display: grid; gap: 20px; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); }
+  .grid3 article { display: grid; gap: 8px; align-content: start; }
+  .grid3 p { color: var(--fg-soft); font-size: 0.97rem; }
+
+  .table-scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+  th, td { text-align: left; padding: 10px 14px 10px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font: 500 0.78rem var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--fg-faint); }
+  td:last-child { color: var(--fg-soft); }
+  td.keys { white-space: nowrap; }
+
+  video { width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--line); background: #0b0d12; }
+  footer { padding-block: 36px 56px; border-top: 1px solid var(--line); color: var(--fg-faint); font-size: 0.9rem; display: grid; gap: 8px; }
+  @media (prefers-reduced-motion: no-preference) { .shot { transition: transform 0.4s ease; } }
+</style>
+
+<div class="wrap">
+  <header class="top">
+    <img src="assets/icon.png" alt="">
+    <strong>Splashdown</strong>
+    <span>macOS 14+</span>
+  </header>
+
+  <div class="hero">
+    <div class="arc" role="presentation"></div>
+    <h1>The terminal for people who run eight agents and twelve services at once.</h1>
+    <p class="lede">Splashdown keeps every shell, service, port forward and AI agent in one window, tells you which of them is waiting for you, and brings all of it back after a restart.</p>
+    <div class="install">
+      <div class="cmd" id="install-cmd"><b>$ </b>gh release download -R splashdown-terminal/splashdown-terminal -p 'Splashdown-*.dmg'</div>
+      <button class="copy" id="copy-install" type="button">Copy</button>
+    </div>
+    <p class="note">The repository is private for now, so the download needs access to it. Building from source takes one command: <code>scripts/make-dmg.sh</code>.</p>
+    <figure>
+      <img class="shot" src="assets/02-action-list.png" width="2000" height="1110" alt="Splashdown window: a sidebar of agents, services, port forwards and shells; three terminal panes; the Inbox with a permission prompt, a question and a failed service.">
+      <figcaption>Four agents, four services, two port forwards and two shells in one context (workspace). The Inbox on the right holds everything that needs an answer. (Demo workspace; a script stands in for the agents.)</figcaption>
+    </figure>
+  </div>
+
+  <section class="day">
+    <p class="eyebrow">Why it exists</p>
+    <h2>Thirty tabs, and no idea which one is waiting.</h2>
+    <p>A day in a microservice codebase: twelve backend services running locally, a frontend, four repositories checked out on feature branches, a couple of port forwards, k9s, and a Claude session per repository. That is about thirty terminal tabs. Somewhere in them an agent has been waiting eleven minutes for you to approve <code>npm test</code>.</p>
+    <p>Then production breaks. Your four repositories are on branches that do not match production, so you cannot just start debugging. And then the laptop restarts, and every tab, every scrollback and every agent conversation is gone.</p>
+    <div class="tally" aria-label="What is running">
+      <span>12 services</span><span>2 port forwards</span><span>4 repos</span><span>8 agents</span><span class="need">3 waiting for you</span><span class="need">1 crashed</span>
+    </div>
+  </section>
+
+  <section>
+    <div class="split">
+      <div class="copy-block">
+        <p class="eyebrow">Inbox</p>
+        <h2>Everything that needs you, in one list.</h2>
+        <p>Permission prompts and questions from every agent, services that died, long commands that finished. Each item shows what is being asked and offers the real choices from the agent's own prompt.</p>
+        <ul class="plain">
+          <li>Answer from the list. You do not have to visit the session.</li>
+          <li>Type a follow-up to an agent that just finished.</li>
+          <li>Peek at the session's screen without leaving the list.</li>
+          <li><kbd>⇧⌘A</kbd> opens it; <kbd>⇧⌘U</kbd> jumps to the next session that is waiting.</li>
+        </ul>
+      </div>
+      <figure><img class="shot" src="assets/04-overview.png" width="2000" height="1110" alt="Overview: a grid of twelve session cards, each showing the last lines of its terminal; cards that need attention have an amber outline."><figcaption>Overview (<kbd>⇧⌘O</kbd>) shows what every session is doing right now.</figcaption></figure>
+    </div>
+  </section>
+
+  <section>
+    <div class="split flip">
+      <div class="copy-block">
+        <p class="eyebrow">Contexts (Workspaces)</p>
+        <h2>Switch context in one keystroke.</h2>
+        <p>A context is a workspace for one piece of work: its own sessions, services, agents and environment variables. Give a context its own <code>KUBECONFIG</code> or <code>DOCKER_CONTEXT</code> and its tools talk to a different cluster and different containers.</p>
+        <p>Everything in the other contexts keeps running while you are away. <kbd>⌃1</kbd>–<kbd>⌃9</kbd> switch.</p>
+      </div>
+      <figure><img class="shot" src="assets/09-realms.png" width="2000" height="1110" alt="The context menu: Main with three sessions waiting, and a second context."><figcaption>The switcher shows how many sessions are waiting in each context.</figcaption></figure>
+    </div>
+  </section>
+
+  <section>
+    <div class="split">
+      <div class="copy-block">
+        <p class="eyebrow">Search everything</p>
+        <h2>Press Shift twice.</h2>
+        <p>One field finds sessions, contexts, prompts you typed to agents (including Claude Code's own history), text in any session's output, commands, todos, aliases and environment variables.</p>
+        <ul class="plain">
+          <li><kbd>↩</kbd> goes there. <kbd>⌘↩</kbd> pastes an old prompt into the current session.</li>
+          <li><kbd>⇥</kbd> narrows to one kind of result.</li>
+          <li>Matching works like an editor's file finder: <code>ps</code> finds <code>PaymentService</code>.</li>
+        </ul>
+      </div>
+      <figure><img class="shot" src="assets/03-search.png" width="2000" height="1110" alt="Search palette with the query “pay”: the payments service, the Codex payments agent, a todo and matching lines of terminal output."></figure>
+    </div>
+  </section>
+
+  <section>
+    <p class="eyebrow">Twenty seconds</p>
+    <h2 style="margin-bottom: 22px">Answer two agents, find a session, look at everything, switch context.</h2>
+    <video controls muted playsinline preload="metadata" poster="assets/01-workspace.png" aria-label="Screen recording of Splashdown">
+      <source src="assets/splashdown-demo.mp4" type="video/mp4">
+    </video>
+  </section>
+
+  <section>
+    <p class="eyebrow">Restarts</p>
+    <h2 style="margin-bottom: 26px">Quit, crash or reboot. Your sessions come back.</h2>
+    <div class="grid3">
+      <article><h3>Quitting ends nothing</h3><p>A small background service owns the terminal sessions. Quit or update the app and everything keeps running; open it again and it is all still there, full-screen programs included.</p></article>
+      <article><h3>After a crash or reboot</h3><p>Shells reopen in the folder they were in, with their scrollback and a line marking where the restart happened. Services and port forwards start again. Pane layout and contexts are as you left them.</p></article>
+      <article><h3>Agents resume</h3><p>Splashdown records each agent's conversation id and restarts it with the agent's own resume option, so Claude Code picks up the same conversation.</p></article>
+    </div>
+  </section>
+
+  <section>
+    <div class="split flip">
+      <div class="copy-block">
+        <p class="eyebrow">Aliases and environment</p>
+        <h2>A table instead of a dotfile.</h2>
+        <p>Add an alias or a variable, and shells that are already open have it at their next prompt. No <code>source ~/.zshrc</code>, no restart, and your own dotfiles are never edited.</p>
+        <ul class="plain">
+          <li>Scope any entry to one context.</li>
+          <li>Names that look like credentials are hidden by default.</li>
+          <li>Paste several at once, <code>.env</code> style.</li>
+          <li><kbd>⌥⌘A</kbd> and <kbd>⌥⌘E</kbd>, or from the menu.</li>
+        </ul>
+      </div>
+      <figure><img class="shot" src="assets/06-environment.png" width="1400" height="964" alt="Environment variables editor: EDITOR, KUBECONFIG scoped to the Main context, DOCKER_CONTEXT, a hidden API_TOKEN and STAGE."></figure>
+    </div>
+  </section>
+
+  <section>
+    <p class="eyebrow">Also a terminal</p>
+    <h2 style="margin-bottom: 26px">The things you expect are here.</h2>
+    <div class="grid3">
+      <article><h3>Agent-ready keyboard</h3><p>Kitty keyboard protocol, so <kbd>⇧↩</kbd> inserts a new line in agent prompts. Option works as Meta. Large pastes arrive whole.</p></article>
+      <article><h3>Rendering</h3><p>GPU-rendered text, true colour, ligatures, kitty graphics and sixel images, synchronized output so streaming TUIs do not flicker.</p></article>
+      <article><h3>Panes and themes</h3><p>Split right and down, zoom a pane, twelve built-in themes with a separate light-mode theme, and your Ghostty theme files.</p></article>
+      <article><h3>Shell integration</h3><p>zsh, bash and fish, set up without touching your dotfiles: current folder, git branch, running command, exit status, command-finished notices.</p></article>
+      <article><h3>Coming from Ghostty</h3><p>One menu item imports font, theme and cursor settings. The settings file uses the same <code>key = value</code> syntax.</p></article>
+      <article><h3>Scriptable</h3><p><code>splashdownctl</code> lists and creates sessions and posts to the Inbox from scripts and CI hooks.</p></article>
+    </div>
+  </section>
+
+  <section>
+    <p class="eyebrow">Keyboard</p>
+    <h2 style="margin-bottom: 22px">The dozen shortcuts that cover a day.</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th scope="col">Keys</th><th scope="col">What happens</th></tr></thead>
+        <tbody>
+          <tr><td class="keys"><kbd>⇧</kbd> <kbd>⇧</kbd> or <kbd>⌘P</kbd></td><td>Search everything</td></tr>
+          <tr><td class="keys"><kbd>⇧⌘A</kbd></td><td>Inbox</td></tr>
+          <tr><td class="keys"><kbd>⇧⌘U</kbd></td><td>Go to the next session that needs me</td></tr>
+          <tr><td class="keys"><kbd>⇧⌘O</kbd></td><td>Overview of every session</td></tr>
+          <tr><td class="keys"><kbd>⌃1</kbd>–<kbd>⌃9</kbd></td><td>Switch context</td></tr>
+          <tr><td class="keys"><kbd>⌘1</kbd>–<kbd>⌘9</kbd></td><td>Switch session</td></tr>
+          <tr><td class="keys"><kbd>⌘T</kbd> · <kbd>⌥⌘C</kbd> · <kbd>⌘N</kbd></td><td>New shell · new Claude Code session · new service, port forward or tool</td></tr>
+          <tr><td class="keys"><kbd>⌘D</kbd> · <kbd>⇧⌘D</kbd></td><td>Split right · split down</td></tr>
+          <tr><td class="keys"><kbd>⇧⌘T</kbd></td><td>Todos</td></tr>
+          <tr><td class="keys"><kbd>⌃⌥Space</kbd></td><td>Show or hide Splashdown from any app</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <p class="eyebrow">The name</p>
+    <div class="copy-block" style="max-width: 44em">
+      <h2>Every mission comes home.</h2>
+      <p>A splashdown is the moment a mission returns: the capsule is in the water and the job is done. Here the missions are your shells, services and AI agents, running on CPUs, containers, clusters and the cloud, more than anyone can watch at once.</p>
+      <p>You read and reason quickly, and you type slowly. A terminal is the narrow part of that exchange. Splashdown widens it: it watches every session for you and shows you the one thing that needs your answer.</p>
+    </div>
+  </section>
+
+  <footer>
+    <span>Splashdown · macOS 14 or later · Apple silicon and Intel</span>
+    <span>Made by the Splashdown team. Terminal emulation by SwiftTerm (MIT).</span>
+    <span>This build is ad-hoc signed; macOS asks for confirmation the first time it is opened.</span>
+  </footer>
+</div>
+
+<script>
+  (function () {
+    var button = document.getElementById("copy-install");
+    var command = "gh release download -R splashdown-terminal/splashdown-terminal -p 'Splashdown-*.dmg'";
+    button.addEventListener("click", function () {
+      var done = function () { button.textContent = "Copied"; setTimeout(function () { button.textContent = "Copy"; }, 1600); };
+      var select = function () {
+        var range = document.createRange();
+        range.selectNodeContents(document.getElementById("install-cmd"));
+        var selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        button.textContent = "Selected — press ⌘C";
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(command).then(done, select);
+      } else {
+        select();
+      }
+    });
+  })();
+</script>
+
+</body>
+</html>
