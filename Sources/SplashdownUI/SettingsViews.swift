@@ -168,6 +168,11 @@ struct GeneralSettings: View {
                         .autoID("setting.bell")
                 }
                 Divider().overlay(Tok.stroke)
+                SettingRow(title: "Play a sound with notifications", detail: "Off: notifications arrive silently.") {
+                    Toggle("", isOn: bind(\.notificationSound)).labelsHidden().toggleStyle(.switch)
+                        .autoID("setting.notificationSound")
+                }
+                Divider().overlay(Tok.stroke)
                 SettingRow(title: "Draw with the GPU", detail: "Metal, like Ghostty. Uses far less CPU while text streams. Turn off if text looks wrong.") {
                     Toggle("", isOn: Binding(get: { model.settings.gpuRendering }, set: { v in model.updateSettings { $0.gpuRendering = v } }))
                         .labelsHidden().toggleStyle(.switch)

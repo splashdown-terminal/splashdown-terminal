@@ -92,6 +92,8 @@ public struct Settings: Equatable, Sendable {
     /// The user has seen what "Ask Claude for more" sends and said it may be sent without asking each time.
     public var workflowClaude: Bool = false
     public var bellSound: Bool = false
+    /// Notifications (an agent finished or waits, a long command ended) arrive silently unless this is on.
+    public var notificationSound: Bool = false
     /// On battery: terminals draw fewer frames, the service checks sessions every 3 s instead of every
     /// second, and the sidebar takes routine updates at most every 2 s. See `PowerSource`.
     public var batterySaver: Bool = true
@@ -249,6 +251,8 @@ public enum ConfigFile {
                 if let v = bool(value) { s.workflowClaude = v } else { bad(line, key, value) }
             case "bell-sound":
                 if let v = bool(value) { s.bellSound = v } else { bad(line, key, value) }
+            case "notification-sound":
+                if let v = bool(value) { s.notificationSound = v } else { bad(line, key, value) }
             case "battery-saver":
                 if let v = bool(value) { s.batterySaver = v } else { bad(line, key, value) }
             case "background-opacity":
@@ -331,6 +335,7 @@ public enum ConfigFile {
         Entry(keys: ["workflow-measure"]) { String($0.workflowMeasure) },
         Entry(keys: ["workflow-claude"]) { String($0.workflowClaude) },
         Entry(keys: ["bell-sound"]) { String($0.bellSound) },
+        Entry(keys: ["notification-sound"]) { String($0.notificationSound) },
         Entry(keys: ["battery-saver"]) { String($0.batterySaver) },
         Entry(keys: ["background-opacity"]) { trim($0.backgroundOpacity) },
         Entry(keys: ["gpu-rendering"]) { String($0.gpuRendering) },

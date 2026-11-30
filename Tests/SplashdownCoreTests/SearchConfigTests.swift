@@ -143,6 +143,14 @@ import Testing
         #expect(diags.isEmpty)
     }
 
+    @Test func notificationsAndTheBellAreSilentUnlessTurnedOn() {
+        // An existing config without the key (the owner's) must stay silent too.
+        let (s, _) = ConfigFile.parse("notify-on-agent = true\n")
+        #expect(!s.notificationSound)
+        #expect(!s.bellSound)
+        #expect(ConfigFile.serialize(Settings()).contains("notification-sound = false"))
+    }
+
     @Test func customValuesRoundTrip() {
         var s = Settings()
         s.fontFamily = "JetBrains Mono"
@@ -161,6 +169,7 @@ import Testing
         s.notifyAfterSeconds = 30
         s.notifyOnAgent = false
         s.bellSound = true
+        s.notificationSound = true
         s.backgroundOpacity = 0.85
         s.windowPadding = 12
         s.showHideHotkey = false
@@ -193,6 +202,7 @@ import Testing
         notify-on-command-finish-after = 5s
         notify-on-agent = off
         bell-sound = on
+        notification-sound = on
         battery-saver = off
         background-opacity = 0.5
         window-padding-x = 4,6
@@ -219,6 +229,7 @@ import Testing
         #expect(s.notifyAfterSeconds == 5)
         #expect(!s.notifyOnAgent)
         #expect(s.bellSound)
+        #expect(s.notificationSound)
         #expect(s.backgroundOpacity == 0.5)
         #expect(s.windowPadding == 4)
         #expect(!s.showHideHotkey)

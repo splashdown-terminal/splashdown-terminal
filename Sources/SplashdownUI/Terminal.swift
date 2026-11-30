@@ -478,7 +478,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             let content = UNMutableNotificationContent()
             content.title = title.isEmpty ? "Splashdown" : title
             content.body = body
-            content.sound = .default
+            content.sound = model.settings.notificationSound ? .default : nil
             if let sessionID { content.userInfo = ["session": sessionID] }
             center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
         }
@@ -504,6 +504,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .sound]
+        // The sound was chosen when the notification was made (none unless notification-sound is on).
+        notification.request.content.sound == nil ? [.banner] : [.banner, .sound]
     }
 }
