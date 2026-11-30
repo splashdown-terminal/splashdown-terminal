@@ -261,7 +261,8 @@ public struct AgentTracker: Codable, Equatable, Sendable {
 
     /// Last rows of the visible screen. The state is only taken from it when no structured signal
     /// exists; the choices and the command of a request that is waiting are always read from it.
-    public mutating func screen(_ rows: [String], now: Date = Date()) {
+    /// `settle` is how long a screen must stay unchanged to count as finished (shorter in tests).
+    public mutating func screen(_ rows: [String], now: Date = Date(), settle: TimeInterval = 1.5) {
         guard agent != nil else { return }
         let tail = Array(rows.suffix(30))
         let original = tail.joined(separator: "\n")
@@ -317,7 +318,7 @@ public struct AgentTracker: Codable, Equatable, Sendable {
             screenStableSince = now
             return
         }
-        if now.timeIntervalSince(screenStableSince) >= 1.5 {
+        if now.timeIntervalSince(screenStableSince) >= settle {
             if state == .working {
                 // aider after Ctrl-C: the turn was stopped, not finished.
                 if text.contains("^c again to exit") { set(.idle, "") } else { set(.done, "") }

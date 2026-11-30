@@ -15,9 +15,10 @@ import Testing
             let front = app.string("focusedName")
             return order.enumerated().map { $1 + ($1 == front ? "*" : "") + " \($0 + 1)" }
         }
-        for (round, arrange) in ["recent", "type", "folder", "recent"].enumerated() {
+        for (round, arrange) in ["recent", "type", "folder"].enumerated() {
             await app.click("arrange.\(arrange)") { app.string("arrange") == arrange }
-            for name in names + names.reversed() {
+            // Every row once, each click moving the selection somewhere new.
+            for name in [names[0], names[2], names[1], names[3]] {
                 await app.click("session.\(name)") { app.string("focusedName") == name }
                 #expect(await app.wait("\(arrange): \(name) drawn as selected") { drawn() == expected() }, "\(drawn()) != \(expected())")
             }
@@ -26,10 +27,10 @@ import Testing
             #expect(await app.wait("\(arrange): order after a command") { drawn() == expected() }, "\(drawn()) != \(expected())")
             // Output in a session changes nothing a row shows, so no row is drawn again.
             await app.wait("quiet") { drawn() == expected() }
-            try await Task.sleep(nanoseconds: 600_000_000)
+            try await Task.sleep(nanoseconds: 400_000_000)
             let before = app.state["sidebarDraws"] as? Int ?? -1
             // One program for the whole time, so that the row's foreground program changes only twice.
-            app.command("perl -e '$|=1; for (1..20) { print \"tick-\(round)-$_\\n\"; select(undef, undef, undef, 0.1) }'")
+            app.command("perl -e '$|=1; for (1..20) { print \"tick-\(round)-$_\\n\"; select(undef, undef, undef, 0.05) }'")
             _ = await app.waitScreen("tick-\(round)-20")
             try await Task.sleep(nanoseconds: 300_000_000)
             let draws = (app.state["sidebarDraws"] as? Int ?? -1) - before

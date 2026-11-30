@@ -23,14 +23,19 @@ final class AppDriver: @unchecked Sendable {
 
     /// Starts an app instance, waiting for a free slot: each instance is a full app plus its
     /// background service, and running all tests' instances at once starves them of CPU.
+    /// A couple of instances are launched ahead, while they wait for a slot: launching is mostly
+    /// waiting for the app to come up, which then overlaps with other tests running.
     static func start(home: URL? = nil, environment: [String: String] = [:]) async throws -> AppDriver {
-        await Slots.shared.acquire()
+        await Slots.launched.acquire()
+        let driver: AppDriver
         do {
-            return try AppDriver(home: home, environment: environment)
+            driver = try AppDriver(home: home, environment: environment)
         } catch {
-            await Slots.shared.release()
+            await Slots.launched.release()
             throw error
         }
+        await Slots.shared.acquire()
+        return driver
     }
 
     private init(home existing: URL? = nil, environment: [String: String] = [:]) throws {
@@ -394,14 +399,18 @@ final class AppDriver: @unchecked Sendable {
     private static let waitForTidyingAtExit: Void = { atexit { _ = AppDriver.tidying.wait(timeout: .now() + 10) } }()
 
     func cleanup() {
-        if process != nil { quitApp() }
-        _ = ctl("stop", "--kill-sessions")
-        // The service takes a moment to end. The next test need not wait for that: it has its own folder.
-        Task { await Slots.shared.release() }
+        // Quitting, stopping the service and deleting the folder happen in the background: the test
+        // is done, and the next one need not wait for this instance to wind down (it has its own folder).
         _ = AppDriver.waitForTidyingAtExit
-        let pid = daemonPID, home = home
         AppDriver.tidying.enter()
-        DispatchQueue.global(qos: .utility).async {
+        DispatchQueue.global(qos: .utility).async { [self] in
+            Task {
+                await Slots.shared.release()
+                await Slots.launched.release()
+            }
+            if process != nil { quitApp() }
+            _ = ctl("stop", "--kill-sessions")
+            let pid = daemonPID
             for _ in 0..<100 where pid > 0 && kill(pid, 0) == 0 { usleep(10_000) }
             try? FileManager.default.removeItem(at: home)
             AppDriver.tidying.leave()
@@ -412,8 +421,11 @@ final class AppDriver: @unchecked Sendable {
 /// Limits how many app instances run at the same time.
 actor Slots {
     /// `SPLASHDOWN_UI_SLOTS` overrides the number (a slower or busier Mac may want fewer).
-    static let shared = Slots(limit: ProcessInfo.processInfo.environment["SPLASHDOWN_UI_SLOTS"].flatMap(Int.init)
-        ?? max(2, min(8, ProcessInfo.processInfo.activeProcessorCount / 2)))
+    static let shared = Slots(limit: running)
+    /// Instances alive at once: those running a test, and two launched ahead that wait for a slot.
+    static let launched = Slots(limit: running + 2)
+    private static let running = ProcessInfo.processInfo.environment["SPLASHDOWN_UI_SLOTS"].flatMap(Int.init)
+        ?? max(2, min(8, ProcessInfo.processInfo.activeProcessorCount / 2))
     private var free: Int
     private var waiters: [CheckedContinuation<Void, Never>] = []
 

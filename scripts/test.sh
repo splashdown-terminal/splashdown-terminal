@@ -55,5 +55,5 @@ for i in "${!PIDS[@]}"; do
   fi
   [ -z "$summary" ] || echo "$name: ${summary#* }"
 done
-if [ $failed -eq 0 ]; then rm -rf "$LOGS"; else echo "Full output: $LOGS"; fi
+if [ -n "${SPLASHDOWN_TEST_KEEP_LOGS:-}" ]; then echo "Logs: $LOGS"; elif [ $failed -eq 0 ]; then rm -rf "$LOGS"; else echo "Full output: $LOGS"; fi
 exit $failed

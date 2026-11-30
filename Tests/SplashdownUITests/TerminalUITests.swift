@@ -40,21 +40,28 @@ import Testing
         }
         var step = 0
         func agrees(_ name: String, _ what: String) async {
-            step += 1
-            let tag = "sz\(step)"
+            // Ask the shell for its size until its answer matches the pane's; a size still on its way
+            // is asked again instead of waited out with a fixed pause.
             var view = size(name)
-            let ok = await app.wait("size after \(what)", timeout: 6) {
+            var said = "nothing"
+            let deadline = Date().addingTimeInterval(6)
+            while Date() < deadline {
+                step += 1
+                let tag = "sz\(step)"
                 view = size(name)
-                return view.cols > 0
+                guard view.cols > 0 else { try? await Task.sleep(nanoseconds: 25_000_000); continue }
+                app.command("clear; echo \(tag)=$(stty size | tr ' ' x)=")
+                let answer = Date().addingTimeInterval(2)
+                var line: String?
+                while Date() < answer, line == nil {
+                    line = app.screen(name).first { $0.hasPrefix(tag + "=") }
+                    if line == nil { try? await Task.sleep(nanoseconds: 25_000_000) }
+                }
+                said = line ?? "nothing"
+                view = size(name)
+                if line?.contains("\(tag)=\(view.rows)x\(view.cols)=") == true { return }
             }
-            #expect(ok)
-            // Give the size time to settle and reach the shell, then ask the shell itself.
-            try? await Task.sleep(nanoseconds: 400_000_000)
-            view = size(name)
-            app.command("clear; echo \(tag)=$(stty size | tr ' ' x)=")
-            let expected = "\(tag)=\(view.rows)x\(view.cols)="
-            let seen = await app.waitScreen(expected, in: name, timeout: 5)
-            #expect(seen, "after \(what): the pane is \(view.cols)x\(view.rows) but the shell says \(app.screen(name).first { $0.contains(tag + "=") && !$0.contains("echo") } ?? "nothing")")
+            Issue.record("after \(what): the pane is \(view.cols)x\(view.rows) but the shell says \(said)")
         }
 
         await agrees(first, "opening")
@@ -68,9 +75,9 @@ import Testing
         let second = await app.newShell()
         await agrees(second, "creating a session beside a panel")
 
+        // Closing the panel is checked below with a program running, "closing the panel beside an agent".
         app.run("panel.tokens")
         await app.wait("panel closed") { app.string("panel").isEmpty && size(second).cols == wide }
-        await agrees(second, "closing the panel")
 
         // The first session was hidden while the pane changed width; it catches up when shown.
         await app.select(first)
@@ -81,7 +88,7 @@ import Testing
         let bin = app.userHome.appendingPathComponent("bin")
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
         let fake = bin.appendingPathComponent("claude")
-        try "#!/bin/sh\nwhile true; do echo \"tty=$(stty size | tr ' ' x)=\"; sleep 0.2; done\n".write(to: fake, atomically: true, encoding: .utf8)
+        try "#!/bin/sh\nwhile true; do echo \"tty=$(stty size | tr ' ' x)=\"; sleep 0.05; done\n".write(to: fake, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
         try "path=(\(bin.path) $path)\n".write(to: app.userHome.appendingPathComponent(".zshenv"), atomically: true, encoding: .utf8)
         func reports(_ name: String, _ what: String) async {
@@ -108,9 +115,8 @@ import Testing
         app.run("panel.tokens")
         await app.wait("panel closed") { app.string("panel").isEmpty }
         await reports(agent, "closing the panel beside an agent")
-        app.run("panel.tokens")
-        await app.wait("panel open") { app.string("panel") == "tokens" }
-        await reports(agent, "opening the panel beside an agent")
+        // Opening the panel beside a running program is the shell's "opening a side panel" above,
+        // and the agent's start beside an open panel.
 
         _ = app.ctl("new", "--agent", "claude", "--name", "helper", "--", fake.path)
         await app.wait("helper exists") { app.session("helper") != nil }
@@ -131,19 +137,6 @@ import Testing
         await reports("helper", "the program was told a wrong size")
         #expect(size("helper").cols == pane.cols)
     }
-    @Test func typedCommandRunsAndShowsInTheTerminalView() async throws {
-        let app = try await AppDriver.start()
-        defer { app.cleanup() }
-        #expect(app.sessions.isEmpty)
-        let shell = await app.newShell()
-        app.command("echo splashdown-$((6*7))")
-        #expect(await app.waitScreen("splashdown-42"))
-        // Sidebar subtitle and toolbar follow the shell's directory and last command.
-        app.command("cd /usr/share")
-        await app.wait("cwd shown") { app.session(shell)?["cwd"] as? String == "/usr/share" }
-        #expect((app.session(shell)?["subtitle"] as? String)?.contains("share") == true)
-    }
-
     @Test func splitsFocusAndZoom() async throws {
         let app = try await AppDriver.start()
         defer { app.cleanup() }
@@ -183,10 +176,19 @@ import Testing
         #expect(app.session(third)?["runState"] as? String == "running")
     }
 
-    @Test func numberAndBracketShortcutsSwitchSessions() async throws {
+    /// One app for both: the second part needs sessions, and the first makes one.
+    @Test func aTypedCommandRunsAndNumberAndArrowShortcutsSwitchSessions() async throws {
         let app = try await AppDriver.start()
         defer { app.cleanup() }
+        #expect(app.sessions.isEmpty)
         let a = await app.newShell()
+        app.command("echo splashdown-$((6*7))")
+        #expect(await app.waitScreen("splashdown-42"))
+        // Sidebar subtitle and toolbar follow the shell's directory and last command.
+        app.command("cd /usr/share")
+        await app.wait("cwd shown") { app.session(a)?["cwd"] as? String == "/usr/share" }
+        #expect((app.session(a)?["subtitle"] as? String)?.contains("share") == true)
+
         let b = await app.newShell()
         let c = await app.newShell()
         app.key("1", "cmd")
@@ -271,26 +273,41 @@ import Testing
     /// Text Splashdown types for you (a prompt, a todo) is a bracketed paste only for a program that asked
     /// for one. Anything else would see the markers as typed text, so it gets the text as typed, with
     /// control characters taken out either way.
-    @Test func pastingFollowsWhatTheProgramAskedFor() async throws {
+    /// And a prompt drag that ended outside Splashdown leaves its marker behind: other text dropped on a
+    /// session afterwards must not be taken for that prompt.
+    @Test func pastingFollowsWhatTheProgramAskedForAndAStaleDragTypesNothing() async throws {
         let app = try await AppDriver.start()
         defer { app.cleanup() }
         let shell = await app.newShell()
-        _ = try app.call(["cmd": "seed", "prompts": [["Two", "echo first-$((2+3))\necho sec\u{1}ond-$((3+4))\u{1b}\u{9b}"]]])
+        _ = try app.call(["cmd": "seed", "prompts": [["Two", "echo first-$((2+3))\necho sec\u{1}ond-$((3+4))\u{1b}\u{9b}"],
+                                                    ["Old", "echo old-prompt-$((1+1))"]]])
         func rows(_ text: String) -> Int { app.screen(shell).filter { $0.contains(text) }.count }
+
+        // The stale drag: refused and forgotten, so the next drop is not taken for it either. Whether
+        // it typed anything is checked below, once the shell has run a later command.
+        let stale = try app.call(["cmd": "promptDrop", "prompt": "Old", "session": shell, "text": "some other text"])
+        #expect(stale["ok"] as? Bool == false)
+        #expect(stale["dragging"] as? Bool == false)
 
         // zsh's line editor asks for bracketed paste: both lines land in it and nothing runs.
         #expect(try app.call(["cmd": "promptDrop", "prompt": "Two", "session": shell])["ok"] as? Bool == true)
         #expect(await app.waitScreen("echo second-$((3+4))", in: shell))
-        try await Task.sleep(nanoseconds: 400_000_000)
-        #expect(rows("first-5") == 0 && rows("second-7") == 0)
         #expect(rows("200~") == 0 && rows("201~") == 0)
         #expect(app.state["unbracketedPastes"] as? Int == 0)
         app.key("c", "ctrl")
+        // The shell runs commands in order, so had a pasted line run, its output would be in before this.
+        app.command("echo after-$((1+1))")
+        #expect(await app.waitScreen("after-2", in: shell))
+        #expect(rows("first-5") == 0 && rows("second-7") == 0)
+        #expect(rows("old-prompt") == 0 && rows("some other text") == 0)
+        let prompts = app.state["prompts"] as? [[String: Any]] ?? []
+        #expect(prompts.first { $0["title"] as? String == "Old" }?["uses"] as? Int == 0)
 
         // cat does not: the lines go as typed, and no markers show up as text. The terminal echoes both;
         // cat prints the first back at its line break, and the second once Return ends that line too.
-        app.command("clear; cat")
-        try await Task.sleep(nanoseconds: 500_000_000)
+        // Once cat-2 shows, zsh has already switched bracketed paste off on its way to running cat.
+        app.command("clear; echo cat-$((1+1)); cat")
+        #expect(await app.waitScreen("cat-2", in: shell))
         #expect(try app.call(["cmd": "promptDrop", "prompt": "Two", "session": shell])["ok"] as? Bool == true)
         #expect(await app.wait("first line printed back, second typed") {
             rows("echo first-$((2+3))") >= 2 && rows("echo second-$((3+4))") >= 1
@@ -302,22 +319,6 @@ import Testing
         #expect(app.state["unbracketedPastes"] as? Int == 1)
         app.key("c", "ctrl")
         await app.waitPrompt(shell)
-    }
-
-    /// A prompt drag that ended outside Splashdown leaves its marker behind. Other text dropped on a
-    /// session afterwards must not be taken for that prompt.
-    @Test func aStalePromptDragDoesNotTypeTheOldPrompt() async throws {
-        let app = try await AppDriver.start()
-        defer { app.cleanup() }
-        let shell = await app.newShell()
-        _ = try app.call(["cmd": "seed", "prompts": [["Old", "echo old-prompt-$((1+1))"]]])
-        let reply = try app.call(["cmd": "promptDrop", "prompt": "Old", "session": shell, "text": "some other text"])
-        #expect(reply["ok"] as? Bool == false)
-        #expect(reply["dragging"] as? Bool == false) // forgotten, so the next drop is not taken for it either
-        try await Task.sleep(nanoseconds: 400_000_000)
-        #expect(!app.screen(shell).contains { $0.contains("old-prompt") || $0.contains("some other text") })
-        let prompts = app.state["prompts"] as? [[String: Any]] ?? []
-        #expect(prompts.first { $0["title"] as? String == "Old" }?["uses"] as? Int == 0)
     }
 
     /// A program prints file paths as links. A click opens the file in the session's folder.

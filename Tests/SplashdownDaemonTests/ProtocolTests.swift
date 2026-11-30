@@ -60,15 +60,20 @@ import Testing
     }
 
     @Test func scrollbackLogIsCompactedPastItsCap() async throws {
-        let h = try Harness()
+        // A tenth of the real cap: the same cut, with a tenth of the output to push through.
+        let h = try Harness(configure: { $0.logCap = 400_000; $0.logKeep = 200_000 })
         defer { h.cleanup() }
         let id = await h.shell()
-        h.type(id, "echo first-line-$((1+1))-marker; printf '\\033[?2004h'; head -c 4600000 /dev/zero | tr '\\0' 'x' | fold -w 99; echo; echo tail-$((1+1))-marker\r")
+        h.type(id, "echo first-line-$((1+1))-marker; printf '\\033[?2004h'; head -c 460000 /dev/zero | tr '\\0' 'x' | fold -w 99; echo; echo tail-$((1+1))-marker\r")
         #expect(await h.screenContains(id, "tail-2-marker", timeout: 30))
-        let size = try #require(try FileManager.default.attributesOfItem(atPath: h.paths.log(for: id).path)[.size] as? Int)
-        #expect(size < SessionHost.logCap)
-        #expect(size >= SessionHost.logKeep - 200)
-        #expect(h.on { $0.live[id]!.logSize } == size)
+        // The file and the service's count of it are read together, on the service's queue: the shell's
+        // prompt may still be arriving, and would land in the log between two separate reads.
+        let (size, counted) = h.on { host in
+            ((try? FileManager.default.attributesOfItem(atPath: h.paths.log(for: id).path)[.size] as? Int) ?? -1, host.live[id]!.logSize)
+        }
+        #expect(size < h.on { $0.logCap })
+        #expect(size >= h.on { $0.logKeep } - 200)
+        #expect(counted == size)
         let log = try String(decoding: Data(contentsOf: h.paths.log(for: id)), as: UTF8.self)
         #expect(!log.contains("first-line-2-marker"))
         #expect(log.contains("tail-2-marker"))
@@ -398,6 +403,8 @@ import Testing
 
         #expect(DaemonLauncher.ensureRunning(paths: paths, ctlPath: Harness.ctlPath))
         #expect(DaemonLauncher.ensureRunning(paths: paths, ctlPath: Harness.ctlPath, timeout: 0.1))
+        // The service listens a moment before it writes its pid file; a client can get in between.
+        for _ in 0..<300 where !FileManager.default.fileExists(atPath: paths.pidFile.path) { try await Task.sleep(nanoseconds: 10_000_000) }
         let pidText = try String(contentsOf: paths.pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         let pid = try #require(Int32(pidText))
         #expect(pid != getpid())

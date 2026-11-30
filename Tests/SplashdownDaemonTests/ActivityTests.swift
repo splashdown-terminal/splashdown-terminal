@@ -72,7 +72,8 @@ done
         // A command that is merely busy is not asking.
         h.type(id, "sh -c 'echo working on it; sleep 2'\r")
         await h.wait("running") { h.runtime(id)?.commandRunning == true }
-        try await Task.sleep(nanoseconds: 1_200_000_000)
+        // Past the half second of quiet (and the round after it) that would make it count as asking.
+        try await Task.sleep(nanoseconds: 900_000_000)
         #expect(h.runtime(id)?.awaitingInput == nil)
     }
 }

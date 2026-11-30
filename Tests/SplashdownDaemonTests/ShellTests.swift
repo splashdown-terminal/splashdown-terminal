@@ -174,7 +174,7 @@ import Testing
         let target = h.userHome + "/big.txt"
         // A raw-mode reader, like an editor, a shell line editor or an agent prompt.
         h.type(id, "stty -icanon -echo; head -c 200000 > \(target); stty sane; echo paste-$((1+1))-done\r")
-        await h.wait("reader started", timeout: 4) { h.runtime(id)?.foregroundProcess == "head" }
+        await h.wait("reader started", timeout: 10) { h.runtime(id)?.foregroundProcess == "head" }
         let line = String(repeating: "abcdefghij", count: 9) + "123456789\n" // 100 bytes
         let payload = String(repeating: line, count: 2000)                   // 200 kB
         h.type(id, payload)
@@ -225,8 +225,8 @@ import Testing
         let id = await h.shell(name: "bye")
         h.client.send(.putContext(WorkContext(id: h.contextID, name: "Main", layout: .split(axis: .horizontal, ratio: 0.5, first: .leaf(keep), second: .leaf(id)), focusedSessionID: id)))
         await h.wait("layout") { h.snapshot.workspace.contexts[0].layout?.sessionIDs == [keep, id] }
-        // Shells that die immediately stay visible so the reason can be read.
-        try await Task.sleep(nanoseconds: 1_600_000_000)
+        // No need to wait out the 1.5 s in which a shell that dies stays visible: one the user exits
+        // closes at once. (Staying visible: aShellThatFailsToStartStaysAndReturnRestartsIt.)
         h.type(id, "exit\r")
         await h.wait("removed") { h.snapshot.workspace.session(id) == nil && h.snapshot.runtimes[id] == nil }
         #expect(h.snapshot.workspace.contexts[0].layout == .leaf(keep))

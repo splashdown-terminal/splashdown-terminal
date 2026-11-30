@@ -2,15 +2,21 @@ import SplashdownCore
 import Foundation
 import Testing
 
-/// The menu bar and the session tabs follow the options in Settings > Layout.
+/// The menu bar and the session tabs follow the options in Settings > Layout; the Skills panel lists
+/// the skills on disk for the selected session and adds one.
 @Suite struct BarsUITests {
     func ids(_ app: AppDriver) -> [String: [Double]] {
         ((try? app.call(["cmd": "ids"]))?["ids"] as? [String: [Double]]) ?? [:]
     }
 
-    @Test func menuBarAndTabsFollowTheirOptions() async throws {
+    /// One app for what was two tests: both only need a home prepared before the start.
+    @Test func menuBarAndTabsFollowTheirOptionsAndTheSkillsPanelListsAndAddsSkills() async throws {
         // Started with two rows, compact tabs and the session type shown, as if set in an earlier run.
         let home = URL(fileURLWithPath: "/tmp/bfui-\(UUID().uuidString.prefix(8))")
+        // …and with a skill of the user's own.
+        let skill = home.appendingPathComponent("userhome/.claude/skills/hello/SKILL.md")
+        try FileManager.default.createDirectory(at: skill.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "---\nname: hello\ndescription: Says hello\n---\n".write(to: skill, atomically: true, encoding: .utf8)
         try FileManager.default.createDirectory(at: home.appendingPathComponent("state"), withIntermediateDirectories: true)
         try "toolbar-rows = 2\nsession-row-style = compact\nsession-row-kind-icon = true\n"
             .write(to: home.appendingPathComponent("state/config"), atomically: true, encoding: .utf8)
@@ -38,31 +44,34 @@ import Testing
         #expect(config.contains("toolbar-rows = 2"))
         #expect(config.contains("session-row-style = compact"))
         #expect(ids(app)["toolbar.actions"] != nil)
-    }
-}
+        _ = try app.call(["cmd": "closeSettings"])
 
-/// The Skills panel: the skills on disk for the selected session, and adding one.
-@Suite struct SkillsUITests {
-    func ids(_ app: AppDriver) -> [String: [Double]] {
-        ((try? app.call(["cmd": "ids"]))?["ids"] as? [String: [Double]]) ?? [:]
-    }
-
-    @Test func skillsAreListedAndANewOneIsAdded() async throws {
-        let home = URL(fileURLWithPath: "/tmp/bfui-\(UUID().uuidString.prefix(8))")
-        let skill = home.appendingPathComponent("userhome/.claude/skills/hello/SKILL.md")
-        try FileManager.default.createDirectory(at: skill.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try "---\nname: hello\ndescription: Says hello\n---\n".write(to: skill, atomically: true, encoding: .utf8)
-        let app = try await AppDriver.start(home: home)
-        defer { app.cleanup() }
-        _ = await app.newShell()
+        // The Skills panel lists the skill and adds a new one.
         await app.click("toolbar.skills") { app.string("panel") == "skills" }
         await app.wait("listed") { ids(app)["skill.row.hello"] != nil }
-
-        await app.click("skills.add") { ids(app)["skills.new.name"] != nil }
+        await app.clickSoon("skills.add") { ids(app)["skills.new.name"] != nil }
         await app.waitTextField()
         app.type("my-new")
         await app.click("skills.new.create") { ids(app)["skill.row.my-new"] != nil }
         let made = home.appendingPathComponent("userhome/.claude/skills/my-new/SKILL.md")
         #expect((try? String(contentsOf: made, encoding: .utf8))?.contains("name: my-new") == true)
+    }
+}
+
+
+fileprivate extension AppDriver {
+    /// Like `click(_:until:)`, but presses again after a quarter of a second instead of 0.8: for a
+    /// moment after a panel or page has come up its controls are on screen but take no clicks
+    /// (measured: about 0.2 s), and the longer wait cost most of a second each time.
+    func clickSoon(_ id: String, until done: () -> Bool) async {
+        for _ in 0..<16 {
+            await click(id)
+            let deadline = Date().addingTimeInterval(0.25)
+            while Date() < deadline {
+                if done() { return }
+                try? await Task.sleep(nanoseconds: 25_000_000)
+            }
+        }
+        Issue.record("Clicking “\(id)” had no effect — \(diagnosis)")
     }
 }

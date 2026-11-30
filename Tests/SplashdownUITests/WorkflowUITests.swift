@@ -1,6 +1,14 @@
 import Foundation
 import Testing
 
+private extension AppDriver {
+    /// The highest `tick-N` a session shows.
+    func lastTick(_ name: String) -> Int {
+        screen(name).compactMap { line in line.range(of: "tick-").flatMap { Int(line[$0.upperBound...].prefix { $0.isNumber }) } }.max() ?? 0
+    }
+    var controls: Set<String> { Set(((try? call(["cmd": "ids"]))?["ids"] as? [String: Any] ?? [:]).keys) }
+}
+
 @Suite struct WorkflowUITests {
     // MARK: Contexts
 
@@ -10,6 +18,7 @@ import Testing
         let counter = await app.newShell()
         app.command("i=0; while sleep 0.1; do i=$((i+1)); echo tick-$i; done")
         #expect(await app.waitScreen("tick-1"))
+        let leftAt = app.lastTick(counter)
 
         // New context from the keyboard: ⇧⌘N, type a name, Return.
         app.key("n", "cmd", "shift")
@@ -26,7 +35,8 @@ import Testing
         // Switch back with ⌃1: the loop in the first context never stopped.
         app.key("1", "ctrl")
         await app.wait("first context") { app.string("activeContext") == "Main" && app.string("focusedName") == counter }
-        #expect(await app.waitScreen("tick-15", in: counter))
+        // Ticks printed while the other context was shown prove it; no need to wait for a fixed count.
+        await app.wait("ticks while away") { app.lastTick(counter) > leftAt + 2 }
         app.key("tab", "ctrl")
         await app.wait("next context") { app.string("activeContext") == "Hotfix" && app.string("keyboardSession") == inContext }
 
@@ -97,7 +107,8 @@ import Testing
         app.type("zebra-")
         await app.wait("list narrows") { (app.state["searchTitles"] as? [String])?.allSatisfy { $0.contains("zebra-") } == true && (app.state["searchTitles"] as? [String])?.isEmpty == false }
         app.type("4711")
-        try await Task.sleep(nanoseconds: 500_000_000) // the palette waits briefly before asking the service
+        // The palette waits briefly before asking the service; Return only once the answer is listed.
+        await app.wait("list narrows further") { (app.state["searchTitles"] as? [String])?.allSatisfy { $0.contains("zebra-4711") } == true && (app.state["searchTitles"] as? [String])?.isEmpty == false }
         app.enter()
         await app.wait("jumped to output") { app.string("focusedName") == first && !app.bool("showSearch") }
 
@@ -126,8 +137,8 @@ import Testing
         defer { app.cleanup() }
         _ = await app.newShell()
         let agent = AppDriver.demoAgent
-        _ = app.ctl("new", "--agent", "codex", "--name", "payments", "--", "STEP=0.05 '\(agent)' permission")
-        _ = app.ctl("new", "--agent", "gemini", "--name", "migrations", "--", "STEP=0.05 '\(agent)' question")
+        _ = app.ctl("new", "--agent", "codex", "--name", "payments", "--", "STEP=0 '\(agent)' permission")
+        _ = app.ctl("new", "--agent", "gemini", "--name", "migrations", "--", "STEP=0 '\(agent)' question")
         await app.wait("both agents waiting") { app.actions.filter { ["permission", "question"].contains($0["kind"] as? String ?? "") }.count == 2 }
 
         await app.wait("choices read from the screen") {
@@ -166,48 +177,6 @@ import Testing
         await app.wait("cleared") { app.actions.isEmpty }
         // The agent's own screen shows the answers that were sent.
         #expect(app.serviceScreen("migrations").contains { $0.contains("Using option 2") })
-    }
-
-    @Test func jumpToNextSessionThatNeedsMe() async throws {
-        let app = try await AppDriver.start()
-        defer { app.cleanup() }
-        let shell = await app.newShell()
-        _ = app.ctl("new", "--agent", "claude", "--name", "waiting-one", "--", "STEP=0.05 '\(AppDriver.demoAgent)' permission")
-        await app.wait("waiting") { app.session("waiting-one")?["agentState"] as? String == "waiting" }
-        #expect(app.string("focusedName") == shell)
-        app.key("u", "cmd", "shift")
-        await app.wait("jumped") { app.string("focusedName") == "waiting-one" && app.string("keyboardSession") == "waiting-one" }
-        // Answer in place with the keyboard, exactly as in any terminal.
-        app.type("1")
-        await app.wait("answered") { app.session("waiting-one")?["agentState"] as? String != "waiting" }
-    }
-
-    // MARK: Todos
-
-    @Test func todosAreAddedCheckedAndCleared() async throws {
-        let app = try await AppDriver.start()
-        defer { app.cleanup() }
-        _ = await app.newShell()
-        app.key("t", "cmd", "shift")
-        await app.wait("todos open") { app.string("panel") == "todos" }
-        await app.waitTextField()
-        app.type("Review the hotfix PR")
-        app.enter()
-        app.type("Ship v1")
-        app.enter()
-        await app.wait("two todos") { (app.state["todos"] as? [[String: Any]])?.count == 2 }
-        await app.click("todo.toggle.Ship v1")
-        await app.wait("checked") {
-            (app.state["todos"] as? [[String: Any]])?.first { $0["title"] as? String == "Ship v1" }?["done"] as? Bool == true
-        }
-        // Closing the panel gives the keyboard back to the terminal.
-        app.key("t", "cmd", "shift")
-        await app.wait("closed") { app.string("panel").isEmpty && app.bool("firstResponderIsTerminal") }
-        app.command("echo back-$((3+4))")
-        #expect(await app.waitScreen("back-7"))
-        // Todos are part of search.
-        let found = try app.call(["cmd": "searchResults", "query": "hotfix", "category": "todos"])["results"] as? [[String: Any]] ?? []
-        #expect(found.first?["title"] as? String == "Review the hotfix PR")
     }
 
     // MARK: Aliases and environment
@@ -275,7 +244,7 @@ import Testing
         await app.wait("port up", timeout: 15) { (app.session(name)?["subtitle"] as? String)?.contains(":\(port) up") == true }
 
         // A service that dies shows up in the Inbox with a Restart button.
-        _ = app.ctl("new", "--kind", "service", "--name", "worker", "--", "echo worker-start-$$; sleep 0.3; exit 3")
+        _ = app.ctl("new", "--kind", "service", "--name", "worker", "--", "echo worker-start-$$; sleep 0.1; exit 3")
         await app.wait("failed item") { app.actions.contains { $0["kind"] as? String == "failed" } }
         #expect(app.session("worker")?["exitCode"] as? Int == 3)
         app.key("a", "cmd", "shift")
@@ -300,7 +269,11 @@ import Testing
         _ = app.ctl("new", "--kind", "service", "--name", "ticker", "--", "while true; do date +tick-%S; sleep 0.2; done")
         await app.wait("service") { app.session("ticker")?["runState"] as? String == "running" }
         await app.wait("cwd saved") { app.session(first)?["cwd"] as? String == "/usr/share" }
-        try await Task.sleep(nanoseconds: 400_000_000) // let the service write its state to disk
+        // The service writes its state to disk a moment after a change; crash only once it has.
+        await app.wait("state on disk") {
+            let read = { (name: String) in (try? String(contentsOf: app.stateDir.appendingPathComponent(name), encoding: .utf8)) ?? "" }
+            return read("workspace.json").contains("ticker") && read("runtime.json").replacingOccurrences(of: "\\/", with: "/").contains("/usr/share")
+        }
 
         app.crash() // SIGKILL to app and service: nothing gets a chance to clean up
         try app.launch()
@@ -352,35 +325,43 @@ import Testing
 
     // MARK: Every screen opens
 
-    @Test func everyPanelDialogAndSettingsPageOpens() async throws {
+    // Jumping to the agent that needs me (⇧⌘U) needs the same start, a shell and an agent waiting, so it
+    // is checked at the end here instead of in an app of its own.
+    @Test func everyPanelDialogAndSettingsPageOpensAndThenTheAgentThatNeedsMeIsOneKeyAway() async throws {
         let app = try await AppDriver.start()
         defer { app.cleanup() }
-        _ = await app.newShell()
-        _ = app.ctl("new", "--agent", "claude", "--name", "agent", "--", "STEP=0.05 '\(AppDriver.demoAgent)' question")
+        let shell = await app.newShell()
+        _ = app.ctl("new", "--agent", "claude", "--name", "agent", "--", "STEP=0 '\(AppDriver.demoAgent)' question")
         await app.wait("agent waiting") { app.session("agent")?["agentState"] as? String == "waiting" }
 
-        for tab in ["general", "appearance", "aliases", "environment", "shortcuts", "about"] {
+        // Appearance and Shortcuts (the slowest pages to draw) are opened and used by
+        // LookUITests.theWindowIsReadAsTextAndControlsHaveFrames and KeysUITests.settingsRecordsResetsAndWarnsAboutConflicts,
+        // Aliases and Environment by aliasesAndVariablesApplyToOpenShellsWithoutRestart above.
+        for tab in ["general", "about"] {
             _ = try app.call(["cmd": "settings", "tab": tab])
             await app.wait("settings \(tab)") { app.string("settingsTab") == tab && (app.state["settingsWindow"] as? Int ?? 0) != 0 }
         }
         _ = try app.call(["cmd": "closeSettings"])
 
         app.key("o", "cmd", "shift")
-        await app.wait("overview") { app.bool("showOverview") }
-        try await Task.sleep(nanoseconds: 300_000_000)
+        // Its card for the agent is drawn, not just the switch flipped.
+        await app.wait("overview") { app.bool("showOverview") && app.controls.contains("overview.agent") }
         app.key("o", "cmd", "shift")
         await app.wait("overview closed") { !app.bool("showOverview") }
 
         app.key("a", "cmd", "shift")
         await app.wait("actions") { app.string("panel") == "actions" }
         await app.click("peek.agent")
-        try await Task.sleep(nanoseconds: 300_000_000)
         app.key("t", "cmd", "shift")
         await app.wait("todos") { app.string("panel") == "todos" }
+        // Closing the panel gives the keyboard back to the terminal. (Adding, checking and clearing
+        // todos: MoreUITests.todosAreEditedHandedToAnAgentAndCleared; todos in search: SearchConfigTests.buildsItemsForEverything.)
         app.key("t", "cmd", "shift")
+        await app.wait("todos closed") { app.string("panel").isEmpty && app.bool("firstResponderIsTerminal") }
 
-        for (command, sheet) in [("new.service", "new-service"), ("new.portforward", "new-portForward"), ("new.tool", "new-tool"),
-                                 ("context.new", "context-new"), ("context.edit", "context-"), ("session.edit", "edit-")] {
+        // New Service and New Context are opened and used by tests above; Edit Context and Edit Session by
+        // MoreUITests.sessionsMoveBetweenContextsAndReorderAndTheContextSwitcherAndNewMenuWork and MoreUITests.everythingThatLooksClickableIs.
+        for (command, sheet) in [("new.portforward", "new-portForward"), ("new.tool", "new-tool")] {
             app.run(command)
             await app.wait("sheet \(sheet)") { app.string("sheet").hasPrefix(sheet) }
             app.key("escape")
@@ -401,8 +382,12 @@ import Testing
             app.run("theme.\(theme)")
             await app.wait("theme \(theme)") { app.string("theme") == theme }
         }
-        // After all of that the terminal still has the keyboard and works.
-        app.key("1", "cmd")
-        await app.wait("keyboard") { !app.string("keyboardSession").isEmpty }
+        // After all of that the keyboard still lands in a terminal: ⇧⌘U goes to the waiting agent,
+        // and it is answered in place, exactly as in any terminal.
+        #expect(app.string("focusedName") == shell)
+        app.key("u", "cmd", "shift")
+        await app.wait("jumped") { app.string("focusedName") == "agent" && app.string("keyboardSession") == "agent" }
+        app.type("1")
+        await app.wait("answered") { app.session("agent")?["agentState"] as? String != "waiting" }
     }
 }

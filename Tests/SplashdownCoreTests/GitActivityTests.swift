@@ -39,6 +39,7 @@ import Testing
     }
 
     @Test func aheadAndBehind() throws {
+        _ = realGit
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ab-\(UUID().uuidString.prefix(6))").path
         defer { try? FileManager.default.removeItem(atPath: root) }
         let remote = root + "/origin.git", a = root + "/a", b = root + "/b"

@@ -136,7 +136,8 @@ done
         await h.wait("working") { h.runtime(id)?.agentState == .working }
         h.type(id, "stop\r")
         await h.wait("finished") { h.runtime(id)?.agentState != .working }
-        try await Task.sleep(nanoseconds: 800_000_000)
+        // Longer than the 0.4 s between saves here.
+        try await Task.sleep(nanoseconds: 600_000_000)
         #expect(!FileManager.default.fileExists(atPath: h.paths.workflowDir.path))
 
         // Switched on again it starts from nothing, with a new key.
@@ -156,7 +157,8 @@ done
         let id = await h.open(SessionSpec(contextID: h.contextID, name: "shell", cwd: "/usr/share"))
         h.type(id, "echo he''llo\r")
         #expect(await h.screenContains(id, "hello"))
-        try await Task.sleep(nanoseconds: 800_000_000)
+        // A few of the 0.2 s save rounds here.
+        try await Task.sleep(nanoseconds: 500_000_000)
         #expect(!FileManager.default.fileExists(atPath: h.paths.workflowDir.path))
         #expect(h.host.queue.sync { h.workflowKeys.values.isEmpty })
     }
@@ -255,7 +257,7 @@ done
     }
 
     @Test func aSessionSetToStartOverBeginsANewConversationWhenItsAgentFinishesAndStopsWhenThereIsNothingLeft() async throws {
-        let h = try Harness(configure: { $0.startPromptDelay = 0.2; $0.startOverPause = 4 }, prepare: { dir in Harness.script(dir, "fakeclaude", startPromptAgent) })
+        let h = try Harness(configure: { $0.startPromptDelay = 0.2; $0.startOverPause = 20; $0.startOverDelay = 0.2 }, prepare: { dir in Harness.script(dir, "fakeclaude", startPromptAgent) })
         defer { h.cleanup() }
         let contextID = h.contextID
         var context = try #require(h.host.queue.sync { h.host.workspace.context(contextID) })
@@ -267,8 +269,8 @@ done
         let id = await h.open(spec)
         #expect(await h.screenContains(id, "got:starta"))
         let first = try #require(h.snapshot.workspace.session(id)?.agentSessionID)
-        // The first job takes its time; when the agent finishes, a new conversation begins and gets the prompt again.
-        try await Task.sleep(nanoseconds: 4_200_000_000)
+        // When the agent finishes, a new conversation begins and gets the prompt again. Even a quick
+        // first job: only finishing again soon after starting over means there is nothing left.
         h.clearOutput(id)
         h.type(id, "stop\r")
         await h.wait("a new conversation", timeout: 12) { (h.snapshot.workspace.session(id)?.agentSessionID).map { $0 != first } ?? false }
@@ -282,7 +284,8 @@ done
         h.type(id, "stop\r")
         await h.wait("no longer starting over") { h.snapshot.workspace.session(id)?.startOver == false }
         #expect(h.actions(id).contains { $0.title == "worker has nothing left to do" })
-        try await Task.sleep(nanoseconds: 1_500_000_000)
+        // Well past the 0.2 s a new start would take.
+        try await Task.sleep(nanoseconds: 600_000_000)
         #expect(h.snapshot.workspace.session(id)?.agentSessionID == second)
     }
 

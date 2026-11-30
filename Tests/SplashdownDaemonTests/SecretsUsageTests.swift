@@ -320,8 +320,11 @@ done
 
         // The week resets: the old percentage says nothing about the new week.
         h.on { $0.plan = PlanUsage(sevenDay: UsageWindow(usedPercent: 40, resetsAt: Date().addingTimeInterval(0.5))) }
-        await h.wait("no share after the reset") { h.runtime(id)?.usage != nil && h.runtime(id)?.usage?.weekPercent == nil }
-        #expect(h.on { $0.weekStart == nil && $0.weekTotalCost == nil })
+        // (The new plan's own week start empties the share for a moment before the window runs out, so
+        // the wait is for the window gone as well, not for the first empty share.)
+        await h.wait("no share after the reset") {
+            h.on { $0.weekStart == nil && $0.weekTotalCost == nil } && h.runtime(id)?.usage != nil && h.runtime(id)?.usage?.weekPercent == nil
+        }
         #expect(h.runtime(id)?.usage?.total == 4_000_000)
     }
 
@@ -343,7 +346,7 @@ done
         #expect(await h.screenContains(id, "shown=0"))
         #expect(await h.screenContains(id, "nosock=0"))
         // A window that runs out is dropped on the next tick.
-        h.on { $0.plan = PlanUsage(fiveHour: UsageWindow(usedPercent: 50, resetsAt: Date().addingTimeInterval(1.2))) }
+        h.on { $0.plan = PlanUsage(fiveHour: UsageWindow(usedPercent: 50, resetsAt: Date().addingTimeInterval(0.4))) }
         await h.wait("window expired") { h.on { $0.plan?.fiveHour == nil } }
     }
 }

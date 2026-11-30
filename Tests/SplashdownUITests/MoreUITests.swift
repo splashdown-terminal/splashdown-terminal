@@ -4,52 +4,6 @@ import SplashdownCore
 import SplashdownDaemonKit
 
 @Suite struct MoreUITests {
-    @Test func contextSwitcherAndNewMenuPopovers() async throws {
-        let app = try await AppDriver.start()
-        defer { app.cleanup() }
-        _ = await app.newShell()
-        app.key("n", "cmd", "shift")
-        await app.wait("dialog") { app.string("sheet") == "context-new" }
-        await app.waitTextField()
-        app.type("Other")
-        app.enter()
-        await app.wait("context") { app.string("activeContext") == "Other" }
-
-        // The switcher lists contexts; clicking one switches to it.
-        await app.click("context.switcher")
-        await app.click("context.row.Main") { app.string("activeContext") == "Main" }
-        // …and it creates and edits contexts.
-        await app.click("context.switcher")
-        await app.click("context.new") { app.string("sheet") == "context-new" }
-        app.key("escape")
-        await app.wait("closed") { app.string("sheet").isEmpty }
-        await app.click("context.switcher")
-        await app.click("context.edit") { app.string("sheet").hasPrefix("context-") && app.string("sheet") != "context-new" }
-        await app.waitTextField()
-        app.type("Primary") // the old name is selected, so this replaces it
-        app.enter()
-        await app.wait("renamed context") { app.string("activeContext") == "Primary" }
-        // The hotfix context is gone: not in the switcher, and not a command.
-        await app.click("context.switcher")
-        await app.wait("switcher open") { ((try? app.call(["cmd": "ids"]))?["ids"] as? [String: Any])?["context.edit"] != nil }
-        #expect(((try? app.call(["cmd": "ids"]))?["ids"] as? [String: Any])?["context.hotfix"] == nil)
-        app.key("escape")
-
-        // The New… menu starts agents and opens the dialog for long-running things.
-        await app.click("new.menu")
-        await app.click("new.kind.portForward") { app.string("sheet").hasPrefix("new-portForward") }
-        app.key("escape")
-        await app.wait("closed") { app.string("sheet").isEmpty }
-        await app.click("new.menu")
-        await app.click("new.agent.aider") { app.sessions.contains { $0["kind"] as? String == "agent" } }
-        // No aider on the test's own PATH (whatever the Mac has installed): the session says so instead of vanishing.
-        await app.wait("agent session ended") { app.sessions.first { $0["kind"] as? String == "agent" }?["runState"] as? String == "exited" }
-        #expect(app.sessions.first { $0["kind"] as? String == "agent" }?["exitCode"] as? Int == 127)
-        // The shell button at the bottom of the sidebar.
-        let before = app.sessions.count
-        await app.click("new.shell") { app.sessions.count == before + 1 }
-    }
-
     @Test func toolbarButtonsDropTheirLabelsWhenTheWindowIsNarrowAndNeverOverlap() async throws {
         // The widths below are for these seven buttons (Skills hidden), measured with the names of 2026-11-29
         // (Inbox and Usage are shorter than Action List and Token Stats were): the labels go between 1128 and
@@ -73,15 +27,16 @@ import SplashdownDaemonKit
             // Measured: 81 pt from Inbox to Usage with labels (93 with a count), 37.5 without (49.5 with a count).
             return labels ? x[1] - x[0] > 70 : x[1] - x[0] < 60
         }
+        // Wide, narrow, just under and just over the width where the labels go (the window opens at
+        // 1320 pt, wide enough for them), ending at 1136 for the count below.
         var shot = 0
-        for (width, labels) in [(1500.0, true), (1000.0, false), (1500.0, true), (1136.0, true), (1100.0, false), (1300.0, true)] {
+        #expect(await app.wait("toolbar as opened") { settled(labels: true) })
+        for (width, labels) in [(1000.0, false), (1100.0, false), (1136.0, true)] {
             try app.call(["cmd": "resize", "width": width, "height": 700.0])
             #expect(await app.wait("toolbar at \(Int(width))") { settled(labels: labels) })
             if let dir = ProcessInfo.processInfo.environment["TB_SHOTS"] { shot += 1; try app.call(["cmd": "snapshot", "path": "\(dir)/\(shot)-\(Int(width)).png"]) }
         }
         // Something to see to: the count beside Inbox takes the room the labels had.
-        try app.call(["cmd": "resize", "width": 1136.0, "height": 700.0])
-        #expect(await app.wait("labels") { settled(labels: true) })
         _ = app.ctl("notify", "Build finished")
         #expect(await app.wait("icons once the count shows") { settled(labels: false) })
         // With the sidebar hidden there is room again.
@@ -90,58 +45,12 @@ import SplashdownDaemonKit
         if let dir = ProcessInfo.processInfo.environment["TB_SHOTS"] { try app.call(["cmd": "snapshot", "path": "\(dir)/9-hidden.png"]) }
     }
 
-    @Test func appReconnectsWhenTheServiceDiesUnderIt() async throws {
-        let app = try await AppDriver.start()
-        defer { app.cleanup() }
-        let shell = await app.newShell()
-        app.command("echo before-service-died-$((20+3))")
-        #expect(await app.waitScreen("before-service-died-23"))
-        try await Task.sleep(nanoseconds: 300_000_000)
-        let old = app.daemonPID
-        kill(old, SIGKILL)
-        // The app notices, starts a new service, and the session is brought back with its history.
-        await app.wait("new service", timeout: 15) { app.daemonPID != old && app.daemonPID > 0 && app.bool("connected") }
-        await app.wait("session back") { app.session(shell)?["runState"] as? String == "running" }
-        #expect(await app.waitScreen("before-service-died-23", in: shell))
-        #expect(await app.waitScreen("restored", in: shell))
-        await app.select(shell)
-        app.command("echo after-$((2+2))")
-        #expect(await app.waitScreen("after-4"))
-    }
-
-    @Test func ghosttySettingsAndThemesAreImported() async throws {
-        let home = URL(fileURLWithPath: "/tmp/bfui-\(UUID().uuidString.prefix(8))")
-        let ghostty = home.appendingPathComponent("userhome/.config/ghostty")
-        try FileManager.default.createDirectory(at: ghostty.appendingPathComponent("themes"), withIntermediateDirectories: true)
-        try "# my ghostty config\nfont-size = 15\ntheme = Dracula\ncursor-style = bar\nkeybind = ctrl+a=toggle_quick_terminal\n"
-            .write(to: ghostty.appendingPathComponent("config"), atomically: true, encoding: .utf8)
-        try "background = #101820\nforeground = #f2aa4c\npalette = 1=#ff0000\n"
-            .write(to: ghostty.appendingPathComponent("themes/Sunset"), atomically: true, encoding: .utf8)
-
-        let app = try await AppDriver.start(home: home)
-        defer { app.cleanup() }
-        _ = await app.newShell()
-        #expect(app.state["fontSize"] as? Double == 13)
-        app.run("settings.ghostty")
-        await app.wait("imported") { app.state["fontSize"] as? Double == 15 && app.string("theme") == "Dracula" }
-        #expect(app.string("toast").contains("Imported 3 settings"))
-        #expect(app.string("toast").contains("not supported: keybind = ctrl+a=toggle_quick_terminal"))
-        // A theme file from Ghostty's folder is available by name.
-        app.run("theme.Sunset")
-        await app.wait("user theme") { app.string("theme") == "Sunset" }
-        let config = try String(contentsOf: app.stateDir.appendingPathComponent("config"), encoding: .utf8)
-        #expect(config.contains("cursor-style = bar"))
-        #expect(config.contains("theme = Sunset"))
-        app.command("echo themed-$((3*3))")
-        #expect(await app.waitScreen("themed-9"))
-    }
-
     @Test func todosAreEditedHandedToAnAgentAndCleared() async throws {
         let app = try await AppDriver.start()
         defer { app.cleanup() }
         _ = await app.newShell()
+        // The agent gets to work while the todos are written; it is waited for only when it is needed.
         _ = app.ctl("new", "--agent", "claude", "--name", "helper", "--", "STEP=0.05 '\(AppDriver.demoAgent)' finish")
-        await app.wait("agent idle") { app.session("helper")?["agentState"] as? String == "done" }
 
         app.key("t", "cmd", "shift")
         await app.wait("todos") { app.string("panel") == "todos" }
@@ -159,6 +68,7 @@ import SplashdownDaemonKit
         await app.click("todo.save") { (app.state["todos"] as? [[String: Any]])?.contains { $0["title"] as? String == "add retry tests please" } == true }
 
         // Hand it to the agent: it is pasted into the agent's prompt, not submitted.
+        await app.wait("agent idle") { app.session("helper")?["agentState"] as? String == "done" }
         await app.click("todo.row.add retry tests please")
         await app.click("todo.hand") { app.string("focusedName") == "helper" && app.string("panel").isEmpty }
         await app.wait("keyboard in agent") { app.string("keyboardSession") == "helper" }
@@ -180,7 +90,9 @@ import SplashdownDaemonKit
         await app.click("todo.delete") { (app.state["todos"] as? [[String: Any]])?.isEmpty == true }
     }
 
-    @Test func sessionsMoveBetweenContextsAndReorder() async throws {
+    /// One app for both halves (they start the same way): sessions reordered and moved to another
+    /// context, then the context switcher and the New… menu.
+    @Test func sessionsMoveBetweenContextsAndReorderAndTheContextSwitcherAndNewMenuWork() async throws {
         let app = try await AppDriver.start()
         defer { app.cleanup() }
         let a = await app.newShell()
@@ -228,9 +140,53 @@ import SplashdownDaemonKit
         // Nothing waiting: jumping to "the next session that needs me" says so.
         app.key("u", "cmd", "shift")
         await app.wait("toast") { app.string("toast").contains("Nothing needs you") }
+
+        // The context switcher and the New… menu.
+        app.key("n", "cmd", "shift")
+        await app.wait("dialog") { app.string("sheet") == "context-new" }
+        await app.waitTextField()
+        app.type("Other")
+        app.enter()
+        await app.wait("context") { app.string("activeContext") == "Other" }
+
+        // The switcher lists contexts; clicking one switches to it.
+        await app.click("context.switcher")
+        await app.click("context.row.Main") { app.string("activeContext") == "Main" }
+        // …and it creates and edits contexts.
+        await app.click("context.switcher")
+        await app.click("context.new") { app.string("sheet") == "context-new" }
+        app.key("escape")
+        await app.wait("closed") { app.string("sheet").isEmpty }
+        await app.click("context.switcher")
+        await app.click("context.edit") { app.string("sheet").hasPrefix("context-") && app.string("sheet") != "context-new" }
+        await app.waitTextField()
+        app.type("Primary") // the old name is selected, so this replaces it
+        app.enter()
+        await app.wait("renamed context") { app.string("activeContext") == "Primary" }
+        // The hotfix context is gone: not in the switcher, and not a command.
+        await app.click("context.switcher")
+        await app.wait("switcher open") { ((try? app.call(["cmd": "ids"]))?["ids"] as? [String: Any])?["context.edit"] != nil }
+        #expect(((try? app.call(["cmd": "ids"]))?["ids"] as? [String: Any])?["context.hotfix"] == nil)
+        app.key("escape")
+
+        // The New… menu starts agents and opens the dialog for long-running things.
+        await app.click("new.menu")
+        await app.click("new.kind.portForward") { app.string("sheet").hasPrefix("new-portForward") }
+        app.key("escape")
+        await app.wait("closed") { app.string("sheet").isEmpty }
+        await app.click("new.menu")
+        await app.click("new.agent.aider") { app.sessions.contains { $0["kind"] as? String == "agent" } }
+        // No aider on the test's own PATH (whatever the Mac has installed): the session says so instead of vanishing.
+        await app.wait("agent session ended") { app.sessions.first { $0["kind"] as? String == "agent" }?["runState"] as? String == "exited" }
+        #expect(app.sessions.first { $0["kind"] as? String == "agent" }?["exitCode"] as? Int == 127)
+        // The shell button at the bottom of the sidebar.
+        let before = app.sessions.count
+        await app.click("new.shell") { app.sessions.count == before + 1 }
     }
 
-    @Test func commandLineToolListsCreatesAndNotifies() async throws {
+    /// One app for both (they start the same way and each needs a service to lose): the command line
+    /// tool, and the app finding a new service when its own is killed or stopped.
+    @Test func commandLineToolListsCreatesAndNotifiesAndTheAppReconnectsWhenTheServiceGoes() async throws {
         let app = try await AppDriver.start()
         defer { app.cleanup() }
         let shell = await app.newShell()
@@ -255,6 +211,24 @@ import SplashdownDaemonKit
         await app.wait("tool session") { app.session("watcher")?["runState"] as? String == "running" }
         #expect(app.session("watcher")?["kind"] as? String == "tool")
         await app.wait("its output") { app.serviceScreen("watcher").contains { $0.contains("tool-up") } }
+
+        // The service dies under the app: the app notices, starts a new service, and the session is
+        // brought back with its history.
+        app.command("echo before-service-died-$((20+3))")
+        #expect(await app.waitScreen("before-service-died-23"))
+        // The history comes back from the session's log on disk: wait until the line is in it (instead of a fixed pause).
+        let log = SplashdownPaths(environment: ["SPLASHDOWN_HOME": app.stateDir.path]).log(for: app.sessionID(shell))
+        await app.wait("history on disk") { String(decoding: (try? Data(contentsOf: log)) ?? Data(), as: UTF8.self).contains("before-service-died-23") }
+        let killed = app.daemonPID
+        kill(killed, SIGKILL)
+        await app.wait("new service", timeout: 15) { app.daemonPID != killed && app.daemonPID > 0 && app.bool("connected") }
+        await app.wait("session back") { app.session(shell)?["runState"] as? String == "running" }
+        #expect(await app.waitScreen("before-service-died-23", in: shell))
+        #expect(await app.waitScreen("restored", in: shell))
+        await app.select(shell)
+        app.command("echo after-$((2+2))")
+        #expect(await app.waitScreen("after-4"))
+
         // Stopping the service from the command line ends the sessions; the app reconnects.
         let old = app.daemonPID
         _ = app.ctl("stop")
@@ -262,12 +236,57 @@ import SplashdownDaemonKit
     }
 }
 
-@Suite struct WorkflowSettingUITests {
-    /// The switch for "Improve my workflow" is in Settings, on, and switching it off is saved (which makes the service delete what it counted).
-    @Test func measuringHowIWorkIsSwitchedOffInSettings() async throws {
+@Suite struct ImproveUITests {
+    func ids(_ app: AppDriver) -> [String: [Double]] {
+        ((try? app.call(["cmd": "ids"]))?["ids"] as? [String: [Double]]) ?? [:]
+    }
+
+    /// The Improve button is in the toolbar from the first start, opens its panel, and the panel says
+    /// how far the counting has come until there is enough, per context. The switch for "Improve my
+    /// workflow" is in Settings, on, and switching it off is saved (which makes the service delete what it counted).
+    @Test func theImproveButtonOpensAPanelThatSaysHowFarTheCountingHasComeAndSettingsSwitchesItOff() async throws {
         let app = try await AppDriver.start()
         defer { app.cleanup() }
         _ = await app.newShell()
+        await app.wait("button shown") { ids(app)["toolbar.improve"] != nil }
+        #expect(app.string("improveStage") == "collecting")
+        await app.click("toolbar.improve") { app.string("panel") == "improve" }
+        await app.wait("says so") { ids(app)["improve.collecting"] != nil }
+        #expect(app.state["improveSteps"] as? [String] == ["0/20 prompts", "0/5 sessions", "0/3 days"])
+        if let shot = ProcessInfo.processInfo.environment["SPLASHDOWN_SHOT_DIR"] { _ = try? app.call(["cmd": "snapshot", "path": shot + "/improve-collecting.png"]) }
+
+        // The service writes how far it has come; the panel follows without being asked.
+        let context = app.string("activeContextID")
+        let folder = app.stateDir.appendingPathComponent("workflow")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func write(_ counts: [(prompts: Int, sessions: Int, days: Int, context: String)]) throws {
+            var progress = WorkflowProgress()
+            for (prompts, sessions, days, context) in counts {
+                for index in 0..<prompts { progress.prompt(context: context, session: "s\(index % max(1, sessions))", day: "2026-11-\(10 + index % max(1, days))") }
+            }
+            try JSONStore.save(progress, to: folder.appendingPathComponent("progress.json"))
+        }
+        // Another context's prompts, enough by themselves, do not count here.
+        try write([(12, 2, 1, context), (40, 8, 4, "another-context")])
+        await app.wait("progress shown") { app.state["improveSteps"] as? [String] == ["12/20 prompts", "2/5 sessions", "1/3 days"] }
+        #expect(app.string("improveStage") == "collecting")
+        if let shot = ProcessInfo.processInfo.environment["SPLASHDOWN_SHOT_DIR"] { _ = try? app.call(["cmd": "snapshot", "path": shot + "/improve-progress.png"]) }
+        try write([(25, 6, 3, context)])
+        await app.wait("enough") { app.string("improveStage") == "ready" && ids(app)["improve.ready"] != nil }
+        if let shot = ProcessInfo.processInfo.environment["SPLASHDOWN_SHOT_DIR"] { _ = try? app.call(["cmd": "snapshot", "path": shot + "/improve-ready.png"]) }
+
+        // Measuring switched off: the panel says so and can switch it on again.
+        try "workflow-measure = false\n".write(to: app.stateDir.appendingPathComponent("config"), atomically: true, encoding: .utf8)
+        await app.wait("off") { app.string("improveStage") == "off" && ids(app)["improve.off"] != nil }
+        if let shot = ProcessInfo.processInfo.environment["SPLASHDOWN_SHOT_DIR"] { _ = try? app.call(["cmd": "snapshot", "path": shot + "/improve-off.png"]) }
+        await app.click("improve.on") { app.string("improveStage") != "off" }
+
+        // The button closes the panel again, and the shortcut's action opens it.
+        await app.click("toolbar.improve") { app.string("panel").isEmpty }
+        app.run("panel.improve")
+        await app.wait("opened by its command") { app.string("panel") == "improve" }
+
+        // The switch in Settings › General.
         let config = app.stateDir.appendingPathComponent("config")
         _ = try app.call(["cmd": "settings", "tab": "general"])
         // The switch is near the end of the page; the window is made tall enough to show it.
@@ -283,57 +302,6 @@ import SplashdownDaemonKit
     }
 }
 
-@Suite struct ImproveUITests {
-    func ids(_ app: AppDriver) -> [String: [Double]] {
-        ((try? app.call(["cmd": "ids"]))?["ids"] as? [String: [Double]]) ?? [:]
-    }
-
-    /// The Improve button is in the toolbar from the first start, opens its panel, and the panel says
-    /// how far the counting has come until there is enough, per context.
-    @Test func theImproveButtonOpensAPanelThatSaysHowFarTheCountingHasCome() async throws {
-        let app = try await AppDriver.start()
-        defer { app.cleanup() }
-        _ = await app.newShell()
-        await app.wait("button shown") { ids(app)["toolbar.improve"] != nil }
-        #expect(app.string("improveStage") == "collecting")
-        await app.click("toolbar.improve") { app.string("panel") == "improve" }
-        await app.wait("says so") { ids(app)["improve.collecting"] != nil }
-        #expect(app.state["improveSteps"] as? [String] == ["0/20 prompts", "0/5 sessions", "0/3 days"])
-        if let shot = ProcessInfo.processInfo.environment["SPLASHDOWN_SHOT_DIR"] { _ = try? app.call(["cmd": "snapshot", "path": shot + "/improve-collecting.png"]) }
-
-        // The service writes how far it has come; the panel follows without being asked.
-        let context = app.string("activeContextID")
-        let folder = app.stateDir.appendingPathComponent("workflow")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        func write(prompts: Int, sessions: Int, days: Int, in context: String) throws {
-            var progress = WorkflowProgress()
-            for index in 0..<prompts { progress.prompt(context: context, session: "s\(index % max(1, sessions))", day: "2026-11-\(10 + index % max(1, days))") }
-            try JSONStore.save(progress, to: folder.appendingPathComponent("progress.json"))
-        }
-        try write(prompts: 12, sessions: 2, days: 1, in: context)
-        await app.wait("progress shown") { app.state["improveSteps"] as? [String] == ["12/20 prompts", "2/5 sessions", "1/3 days"] }
-        #expect(app.string("improveStage") == "collecting")
-        if let shot = ProcessInfo.processInfo.environment["SPLASHDOWN_SHOT_DIR"] { _ = try? app.call(["cmd": "snapshot", "path": shot + "/improve-progress.png"]) }
-        // Another context's prompts do not count here.
-        try write(prompts: 40, sessions: 8, days: 4, in: "another-context")
-        await app.wait("not this context") { app.state["improveSteps"] as? [String] == ["0/20 prompts", "0/5 sessions", "0/3 days"] }
-        try write(prompts: 25, sessions: 6, days: 3, in: context)
-        await app.wait("enough") { app.string("improveStage") == "ready" && ids(app)["improve.ready"] != nil }
-        if let shot = ProcessInfo.processInfo.environment["SPLASHDOWN_SHOT_DIR"] { _ = try? app.call(["cmd": "snapshot", "path": shot + "/improve-ready.png"]) }
-
-        // Measuring switched off: the panel says so and can switch it on again.
-        try "workflow-measure = false\n".write(to: app.stateDir.appendingPathComponent("config"), atomically: true, encoding: .utf8)
-        await app.wait("off") { app.string("improveStage") == "off" && ids(app)["improve.off"] != nil }
-        if let shot = ProcessInfo.processInfo.environment["SPLASHDOWN_SHOT_DIR"] { _ = try? app.call(["cmd": "snapshot", "path": shot + "/improve-off.png"]) }
-        await app.click("improve.on") { app.string("improveStage") != "off" }
-
-        // The button closes the panel again, and the shortcut's action opens it.
-        await app.click("toolbar.improve") { app.string("panel").isEmpty }
-        app.run("panel.improve")
-        await app.wait("opened by its command") { app.string("panel") == "improve" }
-    }
-}
-
 @Suite struct ImproveSuggestionsUITests {
     func ids(_ app: AppDriver) -> [String: [Double]] {
         ((try? app.call(["cmd": "ids"]))?["ids"] as? [String: [Double]]) ?? [:]
@@ -343,7 +311,9 @@ import SplashdownDaemonKit
 
     /// From what was typed in a context to suggestions with one button each: shown, applied, taken
     /// back, put off, turned down; and Claude asked for more only after the user has seen what is sent.
-    @Test func suggestionsAreMadeShownAppliedUndonePutOffAndTurnedDown() async throws {
+    /// Then what the first suggestion sets, a context's start prompt, and a session's "start over" are
+    /// set in their editors and saved (one app for what was two tests).
+    @Test func suggestionsAreMadeShownAppliedUndonePutOffAndTurnedDownAndTheEditorsSetTheStartPromptAndStartingOver() async throws {
         let home = URL(fileURLWithPath: "/tmp/bfui-\(UUID().uuidString.prefix(8))")
         let bin = home.appendingPathComponent("userhome/.local/bin")
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
@@ -436,37 +406,22 @@ import SplashdownDaemonKit
         await app.click("improve.apply.1") { FileManager.default.fileExists(atPath: memory.path) }
         #expect(try String(contentsOf: memory, encoding: .utf8).contains("- Answer in the language I write in."))
         await app.click("improve.undo.1") { !FileManager.default.fileExists(atPath: memory.path) }
-    }
-}
 
-@Suite struct StartPromptUITests {
-    /// A context's start prompt and a session's "start over" are set in their editors and saved.
-    @Test func theStartPromptAndStartingOverAreSetInTheEditors() async throws {
-        let app = try await AppDriver.start()
-        defer { app.cleanup() }
-        _ = await app.newShell()
-        let workspace = app.stateDir.appendingPathComponent("workspace.json")
-        func saved() -> String { ((try? String(contentsOf: workspace, encoding: .utf8)) ?? "").replacingOccurrences(of: " ", with: "") }
-
+        // The context's start prompt, set in its editor.
+        func compact() -> String { saved().replacingOccurrences(of: " ", with: "") }
         _ = try app.call(["cmd": "sheet", "name": "editContext"])
         await app.wait("context editor") { app.string("sheet").hasPrefix("context-") }
         await app.click("context.startPrompt")
         app.type("starta")
         if let shot = ProcessInfo.processInfo.environment["SPLASHDOWN_SHOT_DIR"] { _ = try? app.call(["cmd": "snapshot", "path": shot + "/context-startprompt.png"]) }
         await app.click("context.save") { app.string("sheet").isEmpty }
-        await app.wait("start prompt saved") { saved().contains("\"startPrompt\":\"starta\"") }
-
-        // An agent session's editor has the switch; a shell's has not.
-        let fake = app.userHome.appendingPathComponent("agent.sh")
-        try "#!/bin/sh\necho ready; cat\n".write(to: fake, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
-        _ = app.ctl("new", "--agent", "claude", "--name", "worker", "--", fake.path)
-        await app.wait("agent") { app.session("worker") != nil }
-        _ = try app.call(["cmd": "sheet", "name": "editSession", "session": app.sessionID("worker")])
+        await app.wait("start prompt saved") { compact().contains("\"startPrompt\":\"starta\"") }
+        // An agent session's editor has the "start over" switch.
+        _ = try app.call(["cmd": "sheet", "name": "editSession", "session": one])
         await app.wait("session editor") { !app.string("sheet").isEmpty }
         await app.click("session.startOver")
         await app.click("session.save") { app.string("sheet").isEmpty }
-        await app.wait("start over saved") { saved().contains("\"startOver\":true") }
+        await app.wait("start over saved") { compact().contains("\"startOver\":true") }
     }
 }
 

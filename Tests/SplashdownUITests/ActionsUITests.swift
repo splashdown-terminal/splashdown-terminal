@@ -49,12 +49,8 @@ cat "$HOME/runs.json"
         try runs([(2, "Release", "in_progress", "", 2), (1, "Release", "completed", "failure", 30)]).write(to: file, atomically: true, encoding: .utf8)
         #expect(await app.wait("one building") { line() == "Building Release" })
 
-        try runs([(3, "CI", "in_progress", "", 1), (2, "Release", "in_progress", "", 2), (4, "Lint", "queued", "", 0)])
-            .write(to: file, atomically: true, encoding: .utf8)
-        #expect(await app.wait("three building") { line() == "Building Release, CI, Lint" })
-
-        try runs([(2, "Release", "completed", "failure", 0)]).write(to: file, atomically: true, encoding: .utf8)
-        #expect(await app.wait("last run failed") { line() == "Release failed" })
+        // How several runs at once and a failed one are put into words is checked without the app:
+        // ActionsTests.twoAndThreeBuilding and ActionsTests.lastPassedAndFailed.
 
         // gh gives nothing (signed out, no Actions): no line.
         try "".write(to: file, atomically: true, encoding: .utf8)

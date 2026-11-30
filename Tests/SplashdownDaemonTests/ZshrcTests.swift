@@ -4,7 +4,8 @@ import Foundation
 import Testing
 
 /// Splashdown as an editor for ~/.zshrc: the "All terminals" entries are the block's lines and nothing else.
-@Suite(.serialized) struct ZshrcTests {
+/// Each test has a home and a ~/.zshrc of its own, so they run side by side like the rest.
+@Suite struct ZshrcTests {
     static func harness(_ prepare: ((URL) -> Void)? = nil) throws -> (Harness, URL) {
         var rc: URL!
         let h = try Harness(configure: { host in

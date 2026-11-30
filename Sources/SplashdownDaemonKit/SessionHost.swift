@@ -121,8 +121,9 @@ public final class SessionHost {
     /// The listening socket, so a handoff can keep it open.
     public var listenFD: Int32 = -1
 
-    static let logCap = 4 * 1024 * 1024
-    static let logKeep = 2 * 1024 * 1024
+    /// A scrollback log past `logCap` is cut down to its last `logKeep` bytes (smaller in tests, which then write less).
+    var logCap = 4 * 1024 * 1024
+    var logKeep = 2 * 1024 * 1024
     /// Most rows a client can ask for at once, and most search hits it gets back.
     static let maxScreenLines = 10_000
     static let maxSearchHits = 1_000
@@ -227,6 +228,14 @@ public final class SessionHost {
     var pidsToReap = Set<pid_t>()
     /// Rounds of periodic work between two looks at all of the week's transcripts.
     var weekScanTicks = 120
+    /// Rounds of periodic work between two CPU measurements (fewer in tests, which then wait less).
+    var cpuTicks = 5
+    /// How long an agent's screen must stay still before a turn read off it counts as finished (shorter in tests).
+    var screenSettle: TimeInterval = 1.5
+    /// How long a hung-up process gets to end before it is killed (shorter in tests, which wait for it).
+    var killGrace: TimeInterval = 1.5
+    /// How long after its agent finished a session set to start over begins again (shorter in tests).
+    var startOverDelay: TimeInterval = 1
     /// How long a session runs before, and a sleep notice stands before, "continue" is typed (shortened in tests).
     public var sleepWarmUp = SleepResume.warmUp
     public var sleepSettle = SleepResume.settle
@@ -843,7 +852,7 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
         if session.log == nil {
             SessionHost.createLogIfMissing(logURL)
             if restored || previous == nil, let old = try? Data(contentsOf: logURL), !old.isEmpty {
-                let kept = ReplaySanitizer.truncate(old, keep: SessionHost.logKeep)
+                let kept = ReplaySanitizer.truncate(old, keep: logKeep)
                 if kept.count != old.count { SessionHost.writeLog(kept, to: logURL) }
                 _ = session.engine.feed(ReplaySanitizer.sanitize([UInt8](kept)))
             }
@@ -1014,7 +1023,7 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
         guard pid > 0 else { return }
         kill(-pid, SIGHUP)
         kill(pid, SIGHUP)
-        queue.asyncAfter(deadline: .now() + 1.5) { [weak session] in
+        queue.asyncAfter(deadline: .now() + killGrace) { [weak session] in
             guard let session, session.pid == pid else { return }
             kill(-pid, SIGKILL)
             kill(pid, SIGKILL)
@@ -1040,7 +1049,7 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
             }
         }
         reaper.resume()
-        queue.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+        queue.asyncAfter(deadline: .now() + killGrace) { [weak self] in
             guard !reaped else { return }
             reaper.cancel()
             var status: Int32 = 0
@@ -1222,7 +1231,7 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
         if let log = session.log {
             try? log.write(contentsOf: Data(bytes))
             session.logSize += bytes.count
-            if session.logSize > SessionHost.logCap { compactLog(session) }
+            if session.logSize > logCap { compactLog(session) }
         }
         if parse { apply(session.engine.feed(bytes), to: session) }
         if !session.subscribers.isEmpty {
@@ -1236,7 +1245,7 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
         try? session.log?.synchronize()
         guard let data = try? Data(contentsOf: url) else { return }
         var kept = Data(session.engine.modePreamble())
-        kept.append(ReplaySanitizer.truncate(data, keep: SessionHost.logKeep))
+        kept.append(ReplaySanitizer.truncate(data, keep: logKeep))
         try? session.log?.close()
         SessionHost.writeLog(kept, to: url)
         session.log = try? FileHandle(forUpdating: url)
@@ -1515,7 +1524,7 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
         let before = runtime.agentState
         if session.tracker.state == .waiting {
             // Read the choices off the screen now, and again shortly: the menu may be drawn just after the status report.
-            session.tracker.screen(session.engine.screenRows(last: 30))
+            session.tracker.screen(session.engine.screenRows(last: 30), settle: screenSettle)
             if before != .waiting {
                 for delay in [0.12, 0.4] {
                     queue.asyncAfter(deadline: .now() + delay) { [weak self, weak session] in
@@ -1625,7 +1634,7 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
         followWeek()
         if tickCount % weekScanTicks == 0 { scanWeek() }
         refreshAheadBehind()
-        if tickCount % 5 == 0 { measureCPU() }
+        if tickCount % cpuTicks == 0 { measureCPU() }
         for (_, session) in live {
             // While an agent works its transcript grows without any hook firing.
             // A /rename writes to the transcript without any hook firing either; reading on is cheap.
@@ -1651,7 +1660,7 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
             // Right after a (re)start the screen still shows the previous run, perhaps a question it
             // asked; the new program gets a moment to report itself or redraw before the screen is read.
             if session.tracker.agent != nil, Date().timeIntervalSince(session.startedAt) >= max(0.5, 2 * tickInterval) {
-                session.tracker.screen(session.engine.screenRows(last: 30))
+                session.tracker.screen(session.engine.screenRows(last: 30), settle: screenSettle)
             }
             if fg > 0, tickCount % 5 == 0 { followUnreportedClaude(session, pid: fg) }
             if session.tracker.agent == nil { session.agentSince = nil }
@@ -1750,7 +1759,7 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
         freshStarts.insert(id)
         workspace.sessions[index].agentSessionID = nil
         changed(save: true)
-        queue.asyncAfter(deadline: .now() + 1) { [weak self] in
+        queue.asyncAfter(deadline: .now() + startOverDelay) { [weak self] in
             guard let self else { return }
             guard self.workspace.session(id)?.startOver == true, self.live[id]?.userStopped != true else {
                 self.freshStarts.remove(id)

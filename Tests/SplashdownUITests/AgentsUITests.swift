@@ -38,7 +38,7 @@ import Testing
         #expect(config.contains("agent.\(id).name = Pilot"))
         #expect(config.contains("agent.\(id).command = pilot --fast"))
         // "More" shows the rest of its fields.
-        await app.click("agent.more") { ids(app)["agent.resume"] != nil && ids(app)["agent.waiting"] != nil }
+        await app.clickSoon("agent.more") { ids(app)["agent.resume"] != nil && ids(app)["agent.waiting"] != nil }
         _ = try app.call(["cmd": "closeSettings"])
 
         // The Session ▸ New Agent menu and Search Everything have it.
@@ -59,12 +59,12 @@ import Testing
         // A pattern written into the config file by hand is taken up: the agent's question shows as waiting.
         // …and so is a shortcut for it: its action is `new_agent:<id>`, like the built-in agents'.
         try (config + "agent.\(id).waiting = Approve\\? \\[y/n\\]\nkeybind = cmd+alt+p=new_agent:\(id)\n").write(to: app.stateDir.appendingPathComponent("config"), atomically: true, encoding: .utf8)
-        try await Task.sleep(nanoseconds: 600_000_000)
+        // The shortcut in the menu says the file has been read again (instead of a fixed pause).
+        await app.wait("shortcut in the menu") { (app.state["menuShortcuts"] as? [String: String])?["Pilot"] == "⌥⌘P" }
         app.type("ask")
         app.enter()
         await app.wait("waiting") { app.sessions.first { $0["agent"] as? String == id }?["agentState"] as? String == "waiting" }
 
-        await app.wait("shortcut in the menu") { (app.state["menuShortcuts"] as? [String: String])?["Pilot"] == "⌥⌘P" }
         let before = app.sessions.filter { $0["agent"] as? String == id }.count
         app.key("p", "cmd", "opt")
         await app.wait("started with its shortcut") { app.sessions.filter { $0["agent"] as? String == id }.count == before + 1 }
@@ -80,5 +80,22 @@ import Testing
         _ = try app.call(["cmd": "closeSettings"])
         #expect((app.state["agentMenu"] as? [String])?.contains("Pilot") == false)
         #expect(app.sessions.contains { $0["agent"] as? String == id })
+    }
+}
+
+fileprivate extension AppDriver {
+    /// Like `click(_:until:)`, but presses again after a quarter of a second instead of 0.8: for a
+    /// moment after a panel or page has come up its controls are on screen but take no clicks
+    /// (measured: about 0.2 s), and the longer wait cost most of a second each time.
+    func clickSoon(_ id: String, until done: () -> Bool) async {
+        for _ in 0..<16 {
+            await click(id)
+            let deadline = Date().addingTimeInterval(0.25)
+            while Date() < deadline {
+                if done() { return }
+                try? await Task.sleep(nanoseconds: 25_000_000)
+            }
+        }
+        Issue.record("Clicking “\(id)” had no effect — \(diagnosis)")
     }
 }

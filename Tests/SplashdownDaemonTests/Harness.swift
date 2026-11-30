@@ -73,6 +73,11 @@ final class Harness: @unchecked Sendable {
         host = SessionHost(paths: paths, ctlPath: Harness.ctlPath, environment: env, secretStore: secrets, workflowKeys: workflowKeys)
         host.shellOverride = shell
         host.tickInterval = 0.2
+        host.cpuTicks = 2 // CPU measured every 0.4 s, so tests about it wait less
+        // Turns read off the screen end, and hung-up processes are killed, sooner than for users:
+        // tests wait for both, and a stand-in redraws in one go, never mid-turn.
+        host.screenSettle = 0.6
+        host.killGrace = 0.5
         // Tests run alike on battery and on the charger.
         host.onBattery = { false }
         self.shellPath = shell ?? "/bin/zsh"

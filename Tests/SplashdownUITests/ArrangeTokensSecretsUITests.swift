@@ -54,11 +54,9 @@ done
         app.key("3", "cmd")
         await app.wait("⌘3 is the third row shown") { app.string("focusedName") == src }
 
-        // The choice is a setting, and is still there after a restart.
+        // The choice is a setting written to the config file. That it reads back after a restart is
+        // SplashdownCoreTests' sidebarArrangementIsASetting (parse and serialize round trip).
         #expect((try String(contentsOf: app.stateDir.appendingPathComponent("config"), encoding: .utf8)).contains("sidebar-arrange = folder"))
-        app.quitApp()
-        try app.launch()
-        await app.wait("still by folder") { app.string("arrange") == "folder" && app.sessions.count == 3 }
 
         await app.click("arrange.type") { app.string("arrange") == "type" }
         #expect(app.state["sidebarOrder"] as? [String] == ["srv", api, src])
@@ -75,13 +73,19 @@ done
         app.command("echo moved")
         await app.wait("the next one goes above it") { (app.state["sidebarOrder"] as? [String])?.prefix(2) == [src, api] }
         // …output alone does not: a loop printing in the background leaves the order as it is.
+        // The loop outlives the test; the session goes when the app is cleaned up.
         await app.select(api)
-        app.command("(for i in $(seq 1 30); do echo tick-$i; sleep 0.1; done) &")
+        app.command("(i=0; while true; do i=$((i+1)); echo tick-$i; sleep 0.05; done) &")
         await app.wait("background loop started") { (app.state["sidebarOrder"] as? [String])?.first == api }
         await app.select(src)
         app.command("true")
         await app.wait("src on top") { (app.state["sidebarOrder"] as? [String])?.first == src }
-        #expect(await app.waitScreen("tick-25", in: api))
+        // More output in api after src went on top, for longer than one round of the service's periodic work (0.2 s here).
+        func lastTick() -> Int {
+            app.screen(api).compactMap { line in line.hasPrefix("tick-") ? Int(line.dropFirst(5).trimmingCharacters(in: .whitespaces)) : nil }.max() ?? 0
+        }
+        let seen = lastTick()
+        #expect(await app.wait("more output in api") { lastTick() >= seen + 6 })
         #expect((app.state["sidebarOrder"] as? [String])?.first == src)
         // ⌘1 is the top row here too, and dragging does not rearrange (the order is the sessions' own).
         app.key("1", "cmd")
@@ -221,7 +225,9 @@ done
         #expect(await app.waitScreen("k=abc-123-moved", in: second))
     }
 
-    @Test func editorsShowGlobalAndContextAndAddOnlyFilledInRows() async throws {
+    /// The alias, variable and secret editors, and their copy buttons: one app for all of it, since each
+    /// part needs the same Settings window and a row to work on.
+    @Test func editorsShowGlobalAndContextAddOnlyFilledInRowsAndCopyInOneClick() async throws {
         let app = try await AppDriver.start()
         defer { app.cleanup() }
         _ = await app.newShell()
@@ -242,29 +248,32 @@ done
         _ = try app.call(["cmd": "settings", "tab": "aliases"])
         await app.wait("moved to ~/.zshrc") { fileAliases().first?["name"] as? String == "gs" && aliases().isEmpty }
         #expect(ids()["editor.paste"] == nil && ids()["scope.picker"] == nil)
+        // A copy button copies the name or the value in one click.
+        await app.click("alias.copy.name") { app.string("clipboard") == "gs" }
+        await app.click("alias.copy.value") { app.string("clipboard") == "git status" }
         // Adding opens a row to fill in; nothing is saved until both are there.
         await app.click("editor.add") { app.settingsTyping }
         app.type("half")
         app.key("return")
         app.key("return")
-        try? await Task.sleep(nanoseconds: 500_000_000)
-        #expect(fileAliases().count == 1)
+        // The row is still open (keys are handled before the next automation call is), so nothing was sent.
+        #expect(ids()["new.name"] != nil)
         app.key("escape")
         await app.wait("draft gone") { ids()["new.name"] == nil }
-        #expect(fileAliases().count == 1)
         await app.click("editor.add") { app.settingsTyping }
         app.type("onlyhere")
         app.key("tab")
         app.type("echo x")
         app.key("return")
         await app.wait("added") { fileAliases().last?["name"] as? String == "onlyhere" && ids()["new.name"] == nil }
+        // Saves reach the service in order, so a "half" saved earlier would be in by now.
+        #expect(fileAliases().map { $0["name"] as? String } == ["gs", "onlyhere"])
         shot("aliases.png")
 
         // The bin asks first: Cancel keeps it, Delete removes it.
         await app.click("alias.delete") { ids()["delete.cancel"] != nil }
         await app.click("delete.cancel") { ids()["delete.cancel"] == nil }
-        try? await Task.sleep(nanoseconds: 600_000_000)
-        #expect(fileAliases().count == 2)
+        // Whether Cancel deleted anything is checked at the end, after many later saves have gone through.
         await app.click("alias.delete") { ids()["delete.confirm"] != nil }
         await app.click("delete.confirm") { fileAliases().count == 1 }
 
@@ -280,6 +289,8 @@ done
         await app.wait("global is ~/.zshrc") { fileEnv().first?["name"] as? String == "KEEP_ME" }
         #expect(env().isEmpty)
         await app.wait("in ~/.zshrc") { (try? String(contentsOf: app.userHome.appendingPathComponent(".zshrc"), encoding: .utf8))?.contains("export KEEP_ME=") == true }
+        await app.click("env.copy.name") { app.string("clipboard") == "KEEP_ME" }
+        await app.click("env.copy.value") { app.string("clipboard") == "1" }
         await app.click("section.add.context") { app.settingsTyping }
         app.type("KUBECONFIG")
         app.key("tab")
@@ -293,7 +304,7 @@ done
         app.key("tab")
         app.type("/tmp/other")
         app.key("return")
-        try? await Task.sleep(nanoseconds: 500_000_000)
+        #expect(ids()["new.name"] != nil)
         #expect(env().count == 1)
         shot("environment.png")
         app.key("escape")
@@ -302,8 +313,6 @@ done
         await app.click("env.delete") { ids()["delete.cancel"] != nil }
         app.key("escape")
         await app.wait("dialog gone") { ids()["delete.cancel"] == nil }
-        try? await Task.sleep(nanoseconds: 300_000_000)
-        #expect(fileEnv().count == 1 && env().count == 1)
 
         // Secrets: Global (every Splashdown session) and the context; the value is required too.
         _ = try app.call(["cmd": "settings", "tab": "secrets"])
@@ -312,60 +321,28 @@ done
         app.type("HUMAN_TOKEN")
         app.key("tab")
         app.key("return")
-        try? await Task.sleep(nanoseconds: 500_000_000)
+        #expect(ids()["new.name"] != nil)
         #expect(secrets().isEmpty)
         app.type("tok-1")
         app.key("return")
         await app.wait("added") { secrets().first?["name"] as? String == "HUMAN_TOKEN" && secrets().first?["stored"] as? Bool == true }
         #expect(secrets().first?["context"] as? String == context)
         shot("secrets.png")
-        await app.click("secret.delete") { ids()["delete.cancel"] != nil }
-        await app.click("delete.cancel") { ids()["delete.cancel"] == nil }
-        try? await Task.sleep(nanoseconds: 300_000_000)
-        #expect(secrets().count == 1)
-        await app.click("secret.delete") { ids()["delete.confirm"] != nil }
-        await app.click("delete.confirm") { secrets().isEmpty }
-    }
-
-    @Test func copyButtonsCopyTheNameOrTheValueInOneClick() async throws {
-        let app = try await AppDriver.start()
-        defer { app.cleanup() }
-        _ = await app.newShell()
-        func ids() -> [String: Any] { ((try? app.call(["cmd": "ids"]))?["ids"] as? [String: Any]) ?? [:] }
-        func fileAliases() -> [[String: Any]] { app.state["zshrcAliases"] as? [[String: Any]] ?? [] }
-        func fileEnv() -> [[String: Any]] { app.state["zshrcEnv"] as? [[String: Any]] ?? [] }
-        func secrets() -> [[String: Any]] { app.state["secrets"] as? [[String: Any]] ?? [] }
-
-        _ = try app.call(["cmd": "seed", "aliases": [["gs", "git status"]]])
-        _ = try app.call(["cmd": "settings", "tab": "aliases"])
-        await app.wait("alias listed") { fileAliases().first?["name"] as? String == "gs" && ids()["alias.copy.name"] != nil }
-        await app.click("alias.copy.name") { app.string("clipboard") == "gs" }
-        await app.click("alias.copy.value") { app.string("clipboard") == "git status" }
-
-        _ = try app.call(["cmd": "settings", "tab": "environment"])
-        await app.click("section.add.global") { app.settingsTyping }
-        app.type("EDITOR")
-        app.key("tab")
-        app.type("nvim")
-        app.key("return")
-        await app.wait("added") { fileEnv().first?["value"] as? String == "nvim" && ids()["env.copy.name"] != nil }
-        await app.click("env.copy.name") { app.string("clipboard") == "EDITOR" }
-        await app.click("env.copy.value") { app.string("clipboard") == "nvim" }
-
         // A secret's value is copied from the Keychain without being shown.
-        _ = try app.call(["cmd": "settings", "tab": "secrets"])
-        await app.click("section.add.global") { app.settingsTyping }
-        app.type("API_TOKEN")
-        app.key("tab")
-        app.type("s3cr3t-value")
-        app.key("return")
-        await app.wait("stored") { secrets().first?["stored"] as? Bool == true }
         _ = try app.call(["cmd": "settings", "tab": "aliases"])
         _ = try app.call(["cmd": "settings", "tab": "secrets"])
         await app.wait("reopened") { ids()["secret.copy.value"] != nil }
         #expect(ids()["secret.value.shown"] == nil)
-        await app.click("secret.copy.name") { app.string("clipboard") == "API_TOKEN" }
-        await app.click("secret.copy.value") { app.string("clipboard") == "s3cr3t-value" }
+        await app.click("secret.copy.name") { app.string("clipboard") == "HUMAN_TOKEN" }
+        await app.click("secret.copy.value") { app.string("clipboard") == "tok-1" }
         #expect(ids()["secret.value.shown"] == nil)
+        // The delete dialog is the one the aliases' Cancel was checked on; here only Delete.
+        await app.click("secret.delete") { ids()["delete.confirm"] != nil }
+        await app.click("delete.confirm") { secrets().isEmpty }
+
+        // The Cancels above (button and Escape) deleted nothing, and the refused duplicate was not
+        // added: by now every earlier save has reached the service and come back.
+        #expect(fileAliases().count == 1)
+        #expect(fileEnv().count == 1 && env().count == 1)
     }
 }

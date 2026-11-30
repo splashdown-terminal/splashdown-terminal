@@ -121,12 +121,10 @@ done
         await app.wait("terminal alone") { ids(app)["conversation.view"] == nil && rows(app) == full }
         #expect(config(app).contains("agent-compact-view = false"))
         #expect(app.string("keyboardSession") == shell)
-        // The shortcut and the other half of the switch bring the conversation back.
+        // The shortcut brings the conversation back. (The other half of the switch is clicked in the
+        // pane's header below, and in theChoiceOfTheDefaultViewIsKeptAcrossARestart.)
         app.key("b", "cmd", "shift")
-        await app.wait("compact again") { compact(app)["setting"] as? Bool == true && ids(app)["conversation.view"] != nil }
-        await app.click("view.default") { compact(app)["setting"] as? Bool == false }
-        await app.click("view.compact") { compact(app)["setting"] as? Bool == true }
-        await app.wait("and again") { ids(app)["conversation.view"] != nil && rows(app) == strip }
+        await app.wait("compact again") { compact(app)["setting"] as? Bool == true && ids(app)["conversation.view"] != nil && rows(app) == strip }
         #expect(config(app).contains("agent-compact-view = true"))
 
         // Side by side with another pane, each Claude pane has the switch in its own header, and
@@ -144,9 +142,8 @@ done
         _ = try app.call(["cmd": "settings", "tab": "layout"])
         await app.click("setting.agentCompactView") { config(app).contains("agent-compact-view = false") }
         await app.wait("off everywhere") { ids(app)["conversation.view"] == nil }
-        await app.click("setting.agentCompactView") { config(app).contains("agent-compact-view = true") }
+        // (Switching it on again writes the same line the switch in the pane wrote above.)
         _ = try app.call(["cmd": "closeSettings"])
-        await app.wait("on again") { ids(app)["conversation.view"] != nil }
 
         // Claude ends: back at the shell there is no conversation and no switch.
         await app.select(shell)

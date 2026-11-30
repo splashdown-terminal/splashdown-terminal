@@ -168,6 +168,8 @@ case "secrets-env":
           let client = DaemonClient(socketPath: socket, callbackQueue: DispatchQueue(label: "cli")) else { exit(0) }
     let done = DispatchSemaphore(value: 0)
     var values: [String: String] = [:]
+    // A refusal is the whole answer: no values will follow, so there is nothing to wait for.
+    client.onError = { text in if text.hasPrefix("Not permitted") { done.signal() } }
     client.start(clientName: "cli")
     client.secretEnv(session: session) { result in
         values = result

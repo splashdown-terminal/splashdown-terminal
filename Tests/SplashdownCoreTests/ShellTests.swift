@@ -15,7 +15,16 @@ func runShell(_ shell: String, _ script: String) throws -> String {
     return String(decoding: data, as: UTF8.self)
 }
 
+/// The git behind the /usr/bin/git stand-in, for Repos.git in these tests: set once, before a test's first git command.
+let realGit: Void = {
+    if let path = try? runShell("/bin/sh", "/usr/bin/xcrun -f git 2>/dev/null").trimmingCharacters(in: .whitespacesAndNewlines),
+       path.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: path) {
+        Repos.gitProgram = path
+    }
+}()
+
 func tempDir(_ label: String = "core") -> URL {
+    _ = realGit
     let url = URL(fileURLWithPath: "/tmp/bf-\(label)-\(UUID().uuidString.prefix(8))")
     try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url

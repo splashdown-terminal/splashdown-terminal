@@ -142,11 +142,20 @@ public enum Repos {
         return ranked.prefix(limit).map(\.element)
     }
 
+    private static let gitProgramLock = NSLock()
+    private nonisolated(unsafe) static var _gitProgram = "/usr/bin/git"
+    /// The git that is run. Tests run the one /usr/bin/git (a stand-in) hands over to: a few
+    /// milliseconds less for each of their hundreds of git commands.
+    static var gitProgram: String {
+        get { gitProgramLock.withLock { _gitProgram } }
+        set { gitProgramLock.withLock { _gitProgram = newValue } }
+    }
+
     /// Runs git without ever asking for anything. Returns the exit code and what it printed.
     @discardableResult
     public static func git(_ arguments: [String], in root: String) -> (code: Int32, out: String, err: String) {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.executableURL = URL(fileURLWithPath: gitProgram)
         process.arguments = ["-C", root] + arguments
         let out = Pipe(), err = Pipe()
         process.standardOutput = out

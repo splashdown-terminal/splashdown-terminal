@@ -381,10 +381,13 @@ import Testing
         for (line, secret) in zip(more, ["abc123def456ghi", "s3cretvalue99", "zzzzyyyyxxxx1111", "abc.def-ghi_jkl123456", "abcdefghij1234567890", "abcdefghij1234567890", "hunter2pass", "426614174000"]) {
             #expect(!WorkflowAdvisor.redact(line, home: "/x").contains(secret), "\(line) → \(WorkflowAdvisor.redact(line, home: "/x"))")
         }
-        // A megabyte of pasted data is cut before it is searched, and takes no time.
-        let started = Date()
-        _ = WorkflowAdvisor.redact(String(repeating: "aB3_", count: 300_000), home: "/x")
-        #expect(Date().timeIntervalSince(started) < 0.2, "took \(Date().timeIntervalSince(started)) s")
+        // A megabyte of pasted data is cut before it is searched, and takes no time. Counted in this
+        // thread's own CPU time: on a Mac busy with the other tests the clock on the wall runs on regardless.
+        let input = String(repeating: "aB3_", count: 300_000)
+        let started = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        _ = WorkflowAdvisor.redact(input, home: "/x")
+        let took = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - started) / 1e9
+        #expect(took < 0.2, "took \(took) s")
     }
 
     @Test func whatIsSentHoldsNumbersFindingsAndCleanedPrompts() throws {

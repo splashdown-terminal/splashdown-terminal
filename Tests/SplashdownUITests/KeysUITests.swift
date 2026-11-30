@@ -39,10 +39,9 @@ import Testing
         #expect(searchSubtitle(app, "Usage") == "⇧⌘J")
         app.key("j", "cmd", "shift")
         await app.wait("usage with the new shortcut") { app.string("panel") == "tokens" }
-        // The old one no longer does anything.
+        // The old one no longer does anything: had ⇧⌘K closed the panel, ⇧⌘J right after would open it again.
+        // (Keys are handled in the order they are sent, so no pause is needed to see that.)
         app.key("k", "cmd", "shift")
-        try? await Task.sleep(nanoseconds: 300_000_000)
-        #expect(app.string("panel") == "tokens")
         app.key("j", "cmd", "shift")
         await app.wait("panel closed") { app.string("panel").isEmpty }
         // A chord on a digit.
@@ -65,13 +64,14 @@ import Testing
         await app.wait("menu rebuilt") { menu(app)["Usage"] == "⇧⌘Y" && menu(app)["New Shell"] == "⇧⌘E" }
         #expect(searchSubtitle(app, "New Shell") == "⇧⌘E")
         #expect(menu(app)["Overview"] == "⇧⌘O")
+        // ⌘T is unbound now. It is pressed first, and the steps after it give a shell it might wrongly
+        // start the time to show up, so no pause of its own is needed.
+        let before = app.sessions.count
+        app.key("t", "cmd")
         app.key("y", "cmd", "shift")
         await app.wait("usage after the reload") { app.string("panel") == "tokens" }
         app.key("k", "cmd", "shift") // the default is back
         await app.wait("closed by the default") { app.string("panel").isEmpty }
-        let before = app.sessions.count
-        app.key("t", "cmd")
-        try? await Task.sleep(nanoseconds: 300_000_000)
         #expect(app.sessions.count == before)
         app.key("e", "cmd", "shift")
         await app.wait("new shell with its new shortcut") { app.sessions.count == before + 1 }
@@ -95,15 +95,15 @@ import Testing
         app.key("g", "ctrl", "shift")
         #expect(await app.waitScreen("typed-42"))
 
-        // The unbound ⇧⌘A opens nothing.
+        // The unbound ⇧⌘A opens nothing. (Keys are handled in order: once ⌃A below has shown its toast,
+        // ⇧⌘A has been handled too, so no pause is needed.)
         app.key("a", "cmd", "shift")
-        try? await Task.sleep(nanoseconds: 300_000_000)
-        #expect(app.string("panel").isEmpty)
-        #expect(app.string("keyboardSession") == shell)
 
         // A sequence: ⌃A waits for the next key (and is not typed), then C completes it.
         app.key("a", "ctrl")
         await app.wait("waiting for the rest of the sequence") { app.string("toast") == "⌃A …" }
+        #expect(app.string("panel").isEmpty)
+        #expect(app.string("keyboardSession") == shell)
         app.key("c")
         #expect(await app.waitScreen("sequence-55"))
         #expect(app.string("toast").isEmpty)
@@ -146,14 +146,19 @@ import Testing
         #expect(problems.first == "line 3: Unknown action “frobnicate” (the names are listed in Settings › Keys)")
         #expect(problems.dropFirst().first?.hasPrefix("line 4: “cmd+shft+y” is not a key Splashdown can read") == true)
         #expect(problems.last == "line 6: ⇧⌘J is bound twice: this line (toggle_skills) replaces line 5 (toggle_usage)")
-        // Named in the bar at the foot of the window.
-        await app.wait("the problem is announced") { app.string("toast").hasPrefix("Settings file, line 3: Unknown action “frobnicate”") }
-        #expect(app.string("toast").contains("and 2 more"))
         // Everything else in the file counts.
         #expect(app.state["fontSize"] as? Double == 15)
         #expect(app.string("theme") == "Dracula")
         app.key("j", "cmd", "shift")
         await app.wait("the later line won") { app.string("panel") == "skills" }
+        // The Keys page lists them too.
+        _ = try app.call(["cmd": "settings", "tab": "shortcuts"])
+        await app.wait("keys page") { app.string("settingsTab") == "shortcuts" && (app.state["settingsWindow"] as? Int ?? 0) != 0 }
+        _ = try app.call(["cmd": "closeSettings"])
+        // Named in the bar at the foot of the window (the app waits a moment after starting before it
+        // says so, which is why the steps above come first).
+        await app.wait("the problem is announced") { app.string("toast").hasPrefix("Settings file, line 3: Unknown action “frobnicate”") }
+        #expect(app.string("toast").contains("and 2 more"))
 
         // Fixing the file clears the list without a restart.
         try "toolbar-hidden =\nfont-size = 15\nkeybind = cmd+shift+j=toggle_skills\n"
@@ -164,10 +169,6 @@ import Testing
             .write(to: app.stateDir.appendingPathComponent("config"), atomically: true, encoding: .utf8)
         await app.wait("new problem announced") { app.string("toast").hasPrefix("Settings file, line 3: Unknown action “toggle_skils”") }
         #expect(app.state["fontSize"] as? Double == 16)
-        // The Keys page lists it too.
-        _ = try app.call(["cmd": "settings", "tab": "shortcuts"])
-        await app.wait("keys page") { app.string("settingsTab") == "shortcuts" && (app.state["settingsWindow"] as? Int ?? 0) != 0 }
-        _ = try app.call(["cmd": "closeSettings"])
     }
 
     @Test func settingsRecordsResetsAndWarnsAboutConflicts() async throws {
@@ -185,8 +186,9 @@ import Testing
 
         // Record ⇧⌘J: the key press is taken as the shortcut, not run.
         await app.click("keys.record.toggle_usage") { app.bool("recordingKey") }
-        app.key("j") // a bare letter is refused, and recording goes on
-        try? await Task.sleep(nanoseconds: 150_000_000)
+        // A bare letter is refused, and recording goes on: had it ended recording (or been taken),
+        // ⇧⌘J right after would not be recorded below.
+        app.key("j")
         #expect(app.bool("recordingKey"))
         app.key("j", "cmd", "shift")
         await app.wait("recorded") { shortcuts(app)["toggle_usage"] == "⇧⌘J" && !app.bool("recordingKey") }
@@ -227,12 +229,17 @@ import Testing
         await app.wait("default works") { app.string("panel") == "tokens" }
     }
 
-    @Test func ghosttyKeyBindingsAreImported() async throws {
+    /// Ghostty's settings, a theme from its folder, and its key bindings come over in one import.
+    /// (One app for what was two tests: both start from a Ghostty folder in the home.)
+    @Test func ghosttySettingsThemesAndKeyBindingsAreImported() async throws {
         let home = try KeysUITests.home(config: "")
         let ghostty = home.appendingPathComponent("userhome/.config/ghostty")
-        try FileManager.default.createDirectory(at: ghostty, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: ghostty.appendingPathComponent("themes"), withIntermediateDirectories: true)
         try """
+        # my ghostty config
         font-size = 15
+        theme = Dracula
+        cursor-style = bar
         keybind = cmd+shift+enter=toggle_split_zoom
         keybind = ctrl+shift+t=new_tab
         keybind = cmd+alt+j=new_split:down
@@ -240,31 +247,41 @@ import Testing
         keybind = cmd+shift+i=inspector:toggle
 
         """.write(to: ghostty.appendingPathComponent("config"), atomically: true, encoding: .utf8)
+        try "background = #101820\nforeground = #f2aa4c\npalette = 1=#ff0000\n"
+            .write(to: ghostty.appendingPathComponent("themes/Sunset"), atomically: true, encoding: .utf8)
         let app = try await AppDriver.start(home: home)
         defer { app.cleanup() }
         _ = await app.newShell()
+        #expect(app.state["fontSize"] as? Double == 13)
         app.run("import_ghostty")
-        await app.wait("imported") { app.state["fontSize"] as? Double == 15 && shortcuts(app)["split_down"] == "⌥⌘J ⇧⌘D" }
+        await app.wait("imported") { app.state["fontSize"] as? Double == 15 && app.string("theme") == "Dracula" && shortcuts(app)["split_down"] == "⌥⌘J ⇧⌘D" }
         #expect(shortcuts(app)["new_shell"] == "⌃⇧T ⌘T")
-        #expect(app.string("toast").contains("Imported 4 settings from Ghostty (3 key bindings)"))
+        #expect(app.string("toast").contains("Imported 6 settings from Ghostty (3 key bindings)"))
         // What has no counterpart is named.
-        #expect(app.string("toast").contains("toggle_quick_terminal"))
+        #expect(app.string("toast").contains("not supported: keybind = global:cmd+grave_accent=toggle_quick_terminal"))
         #expect(app.string("toast").contains("inspector:toggle"))
         // The whole list is kept for Settings › Keys.
         #expect(app.state["ghosttySkipped"] as? [String] == [
             "keybind = global:cmd+grave_accent=toggle_quick_terminal (no Splashdown action for “toggle_quick_terminal”)",
             "keybind = cmd+shift+i=inspector:toggle (no Splashdown action for “inspector:toggle”)",
         ])
+        #expect(config(app).contains("cursor-style = bar"))
         #expect(config(app).contains("keybind = ctrl+shift+t=new_shell\n"))
         #expect(config(app).contains("keybind = cmd+alt+j=split_down\n"))
+        // Importing again adds nothing twice. The import is done by the time `run` answers (it runs on
+        // the main thread before the reply), so no pause is needed.
+        let once = config(app)
+        app.run("import_ghostty")
+        #expect(config(app) == once)
+        // A theme file from Ghostty's folder is available by name.
+        app.run("theme.Sunset")
+        await app.wait("user theme") { app.string("theme") == "Sunset" }
+        #expect(config(app).contains("theme = Sunset"))
         let before = app.sessions.count
         app.key("t", "ctrl", "shift")
         await app.wait("the imported binding works") { app.sessions.count == before + 1 }
-        // Importing again adds nothing twice.
-        let once = config(app)
-        app.run("import_ghostty")
-        try? await Task.sleep(nanoseconds: 400_000_000)
-        #expect(config(app) == once)
+        app.command("echo themed-$((3*3))")
+        #expect(await app.waitScreen("themed-9"))
     }
 
     /// How a key press is read as a chord: by the character it types on the layout in use, so that

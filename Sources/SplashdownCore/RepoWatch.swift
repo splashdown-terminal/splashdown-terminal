@@ -18,6 +18,8 @@ public final class RepoWatch: @unchecked Sendable {
     private let queue = DispatchQueue(label: "splashdown.repowatch", qos: .utility)
     /// The longest a repository goes without a look, events or not.
     public var maxQuiet: TimeInterval = 30
+    /// How long FSEvents gathers events before reporting them (shorter in tests, which wait for them).
+    var latency: CFTimeInterval = 1.0
 
     public init() {}
 
@@ -77,7 +79,7 @@ public final class RepoWatch: @unchecked Sendable {
             box.watch?.touch(box.root)
         }
         guard let stream = FSEventStreamCreate(nil, callback, &context, paths as CFArray,
-                                               FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 1.0,
+                                               FSEventStreamEventId(kFSEventStreamEventIdSinceNow), latency,
                                                FSEventStreamCreateFlags(kFSEventStreamCreateFlagNoDefer)) else { return nil }
         FSEventStreamSetDispatchQueue(stream, queue)
         guard FSEventStreamStart(stream) else {

@@ -24,7 +24,7 @@ import Testing
         defer { h.cleanup() }
         let id = await h.open(SessionSpec(contextID: h.contextID, kind: .shell, name: "build"))
         // Like a build: one short process after another, most of them started and ended between two
-        // measurements (a second apart here).
+        // measurements (0.4 s apart here).
         h.type(id, "while :; do sh -c 'i=0; while [ $i -lt 3000 ]; do i=$((i+1)); done'; done\r")
         await h.wait("CPU shown", timeout: 15) { (h.runtime(id)?.cpu ?? 0) >= 60 }
         h.type(id, "\u{3}")
@@ -34,14 +34,24 @@ import Testing
         let h = try Harness()
         defer { h.cleanup() }
         let id = await h.open(SessionSpec(contextID: h.contextID, kind: .shell, name: "tests"))
-        // Children that each keep a core busy for 3 s: measured several times while they run, then
-        // waited for by the shell, which adds their whole time to its own.
-        h.type(id, "while :; do sh -c 'e=$((SECONDS+3)); while [ $SECONDS -lt $e ]; do :; done'; done\r")
+        // Children that each keep a core busy for 0.6 s: measured once or twice while they run (every
+        // 0.4 s here), then waited for by the shell, which adds their whole time to its own. Each says
+        // when it has ended.
+        h.type(id, "while :; do zsh -fc 'zmodload zsh/datetime; e=$((EPOCHREALTIME+0.6)); while ((EPOCHREALTIME<e)); do :; done'; echo ended-$((1+1)); done\r")
         await h.wait("CPU shown", timeout: 15) { (h.runtime(id)?.cpu ?? 0) >= 60 }
-        // Across at least two children ending: one core's worth, never more.
-        for _ in 0..<32 {
+        // Across two children ending after that: one core's worth, never more.
+        func ended() -> Int { h.output(id).components(separatedBy: "ended-2").count - 1 }
+        let before = ended()
+        let deadline = Date().addingTimeInterval(10)
+        while ended() < before + 2, Date() < deadline {
             #expect((h.runtime(id)?.cpu ?? 0) <= 150)
-            try await Task.sleep(nanoseconds: 250_000_000)
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        #expect(ended() >= before + 2)
+        // And the measurement just after the second ending (0.4 s apart).
+        for _ in 0..<5 {
+            #expect((h.runtime(id)?.cpu ?? 0) <= 150)
+            try await Task.sleep(nanoseconds: 100_000_000)
         }
         h.type(id, "\u{3}")
     }
@@ -80,16 +90,18 @@ import Testing
     }
 
     @Test func onBatteryTheRoundsReallyComeThreeTimesApart() async throws {
-        func rounds(onBattery: Bool) async throws -> Int {
+        @Sendable func rounds(onBattery: Bool) async throws -> Int {
             let h = try Harness(configure: { $0.onBattery = { onBattery } })
             defer { h.cleanup() }
             let first = h.host.queue.sync { h.host.tickCount }
-            try await Task.sleep(nanoseconds: 2_400_000_000)
+            try await Task.sleep(nanoseconds: 1_800_000_000)
             return h.host.queue.sync { h.host.tickCount } - first
         }
         // A round every 0.2 s on the charger, every 0.6 s on battery (each may come a little late on a busy Mac).
-        let plugged = try await rounds(onBattery: false)
-        let battery = try await rounds(onBattery: true)
+        // Both services at once: each counts its own rounds.
+        async let pluggedRounds = rounds(onBattery: false)
+        async let batteryRounds = rounds(onBattery: true)
+        let plugged = try await pluggedRounds, battery = try await batteryRounds
         #expect(battery >= 1 && plugged >= 2 * battery, "\(plugged) rounds on the charger, \(battery) on battery")
     }
 

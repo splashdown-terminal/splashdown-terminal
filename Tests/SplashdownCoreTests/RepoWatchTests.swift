@@ -63,10 +63,16 @@ import Testing
         let repo = makeRepo()
         defer { try? FileManager.default.removeItem(atPath: repo) }
         let watch = RepoWatch()
+        watch.latency = 0.1
         #expect(watch.needsLook(repo))
-        // FSEvents reports what happened before the stream started for a moment; let that pass.
-        try await Task.sleep(for: .seconds(2.5))
-        _ = watch.needsLook(repo)
+        // FSEvents reports what happened before the stream started for a moment; let that pass: until
+        // nothing has come for half a second (a fixed wait of 2.5 s did the same, more slowly).
+        var quietSince = Date()
+        let deadline = Date().addingTimeInterval(6)
+        while Date().timeIntervalSince(quietSince) < 0.5, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+            if watch.needsLook(repo) { quietSince = Date() }
+        }
         #expect(!watch.needsLook(repo))
         try "edited\n".write(toFile: repo + "/a.txt", atomically: true, encoding: .utf8)
         var seen = false

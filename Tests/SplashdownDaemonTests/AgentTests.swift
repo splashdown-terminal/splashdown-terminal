@@ -177,22 +177,22 @@ read -r _
 
     @Test func anAnswerCutOffBySleepIsContinued() async throws {
         let h = try Harness(configure: { host in
-            host.sleepWarmUp = 1
-            host.sleepSettle = 0.6
+            host.sleepWarmUp = 0.3
+            host.sleepSettle = 0.4
         }, prepare: { dir in Harness.script(dir, "fakeclaude", fakeClaude) })
         defer { h.cleanup() }
         let id = await h.open(SessionSpec(contextID: h.contextID, kind: .agent, name: "Claude api", command: "fakeclaude", cwd: "/usr/share", agent: .claude))
         #expect(await h.screenContains(id, "ready"))
         await h.wait("claude seen") { h.runtime(id)?.detectedAgent == .claude }
-        try await Task.sleep(nanoseconds: 1_200_000_000) // past the warm-up
+        try await Task.sleep(nanoseconds: 400_000_000) // past the warm-up
         h.type(id, "prompt\r")
         await h.wait("working") { h.runtime(id)?.agentState == .working }
         h.type(id, "sleep\r")
         // Once the screen has been quiet a moment, "continue" is typed and sent.
         #expect(await h.screenContains(id, "did:continue"))
         #expect(h.actions(id).contains { $0.title == "Resumed after sleep" })
-        // Only once for that notice.
-        try await Task.sleep(nanoseconds: 1_500_000_000)
+        // Only once for that notice: well past the settle time in which a second "continue" would come.
+        try await Task.sleep(nanoseconds: 700_000_000)
         #expect(h.seen(id).components(separatedBy: "did:continue").count == 2)
     }
 

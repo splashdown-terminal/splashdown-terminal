@@ -12,10 +12,26 @@ private extension AppDriver {
     }
     var responder: String { (try? call(["cmd": "focusedText"])["class"] as? String) ?? "" }
     var body: String { (state["prompts"] as? [[String: Any]] ?? []).first { $0["title"] as? String == "Spoken" }?["body"] as? String ?? "" }
+
+    /// Clicks a control that is already on screen and staying put, without first watching it for a
+    /// moment to see that it has stopped moving, as `click` does for panels that slide in. That
+    /// moment, spent on every click, was most of these tests' time. If the press has no effect (the
+    /// first click in a window that is not key can be spent on making it key), `click` takes over.
+    func tap(_ id: String, until done: () -> Bool) async {
+        if press(id) {
+            let deadline = Date().addingTimeInterval(0.8)
+            while Date() < deadline {
+                if done() { return }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+        }
+        await click(id, until: done)
+    }
 }
 
 @Suite struct DictationUITests {
-    @Test func wordsSpokenIntoASessionAreCheckedBeforeTheyAreTyped() async throws {
+    // Once two tests with the same start (a shell); one app instead of two.
+    @Test func wordsSpokenIntoASessionAreCheckedBeforeTheyAreTypedAndIntoAPromptBecomeItsText() async throws {
         let app = try await AppDriver.start()
         defer { app.cleanup() }
         let shell = await app.newShell()
@@ -25,7 +41,7 @@ private extension AppDriver {
         #expect(!app.say("nobody hears this"))
 
         // The button starts listening for the focused session; the words wait in a bar under it.
-        await app.click("toolbar.dictate") { app.dictationPhase == "listening" }
+        await app.tap("toolbar.dictate") { app.dictationPhase == "listening" }
         #expect(app.dictation["target"] as? String == "session:" + shell)
         await app.wait("the bar has the keyboard") { !app.bool("firstResponderIsTerminal") }
         app.say("echo spoken")
@@ -46,7 +62,7 @@ private extension AppDriver {
         await app.wait("second phrase") { app.dictatedText == "echo spoken-$((6*7)) && echo more" }
 
         // Insert types it into the session without sending it; the terminal has the keyboard again.
-        await app.click("dictation.insert") { app.dictation.isEmpty }
+        await app.tap("dictation.insert") { app.dictation.isEmpty }
         #expect(await app.waitScreen("echo spoken-$((6*7)) && echo more"))
         await app.wait("keyboard in the shell") { app.string("keyboardSession") == shell }
         #expect(!app.screen().joined(separator: "\n").contains("spoken-42"))
@@ -58,37 +74,33 @@ private extension AppDriver {
         await app.wait("listening") { app.dictationPhase == "listening" }
         app.say("echo sent-$((2*4))", end: true)
         await app.wait("heard") { app.dictatedText == "echo sent-$((2*4))" }
-        await app.click("dictation.send") { app.dictation.isEmpty }
+        await app.tap("dictation.send") { app.dictation.isEmpty }
         #expect(await app.waitScreen("sent-8"))
 
         // Discard throws the words away.
-        await app.click("toolbar.dictate") { app.dictationPhase == "listening" }
+        await app.tap("toolbar.dictate") { app.dictationPhase == "listening" }
         app.say("echo never-typed", end: true)
         await app.wait("heard") { app.dictatedText == "echo never-typed" }
-        await app.click("dictation.cancel") { app.dictation.isEmpty }
+        await app.tap("dictation.cancel") { app.dictation.isEmpty }
         await app.wait("keyboard back in the shell") { app.string("keyboardSession") == shell }
         #expect(!app.screen().joined(separator: "\n").contains("never-typed"))
 
         // A problem with the microphone is told in the bar, and what was said is kept.
-        await app.click("toolbar.dictate") { app.dictationPhase == "listening" }
+        await app.tap("toolbar.dictate") { app.dictationPhase == "listening" }
         app.say("echo kept", end: true)
         _ = try app.call(["cmd": "speak", "fail": "Splashdown may not use the microphone."])
         await app.wait("problem shown") { app.dictationPhase == "failed" && app.dictation["problem"] as? String == "Splashdown may not use the microphone." }
         #expect(app.dictatedText == "echo kept")
         await app.wait("problem on screen") { ((try? app.call(["cmd": "ids"]))?["ids"] as? [String: Any])?["dictation.problem"] != nil }
         await app.click("dictation.cancel") { app.dictation.isEmpty }
-    }
 
-    @Test func wordsSpokenIntoAPromptBecomeItsText() async throws {
-        let app = try await AppDriver.start()
-        defer { app.cleanup() }
-        _ = await app.newShell()
+        // Into a prompt.
         _ = try app.call(["cmd": "seed", "prompts": [["Spoken", "Review the diff."]]])
         await app.click("toolbar.prompts") { app.bool("showPrompts") }
         await app.click("prompts.row.Spoken") { app.string("selectedPrompt") == "Spoken" }
 
         // With a prompt open, dictation goes into the prompt: the words are added as they are heard.
-        await app.click("prompt.dictate") { app.dictationPhase == "listening" }
+        await app.tap("prompt.dictate") { app.dictationPhase == "listening" }
         #expect(app.dictation["target"] as? String == "prompt:Spoken")
         app.say("Then run")
         await app.wait("heard so far") { app.body == "Review the diff. Then run" }
@@ -109,25 +121,25 @@ private extension AppDriver {
         _ = try app.call(["cmd": "speak", "missing": []])
 
         // Done stops listening; the words stay in the prompt.
-        await app.click("prompt.dictation.done") { app.dictation.isEmpty }
+        await app.tap("prompt.dictation.done") { app.dictation.isEmpty }
         #expect(app.body == "Review the diff. Then run the tests. Report what failed.")
         #expect(!app.say("too late"))
 
         // The toolbar button and the shortcut dictate into the open prompt too; leaving the manager ends it.
-        await app.click("toolbar.dictate") { app.dictationPhase == "listening" && app.dictation["target"] as? String == "prompt:Spoken" }
+        await app.tap("toolbar.dictate") { app.dictationPhase == "listening" && app.dictation["target"] as? String == "prompt:Spoken" }
         app.say("Be brief.", end: true)
         await app.wait("added") { app.body.hasSuffix("Report what failed. Be brief.") }
-        await app.click("prompt.dictation.done") { app.dictation.isEmpty }
+        await app.tap("prompt.dictation.done") { app.dictation.isEmpty }
 
         // With the cursor in the text the words go in there, not at the end.
         _ = try app.call(["cmd": "promptEdit", "prompt": "Spoken", "body": "Review the diff."])
         // Return in the title puts the keyboard in the text.
-        await app.click("prompt.title") { app.responder.contains("FieldEditor") || app.bool("typingInTextField") }
+        await app.tap("prompt.title") { app.responder.contains("FieldEditor") || app.bool("typingInTextField") }
         app.enter()
         await app.wait("text has the keyboard") { app.responder.contains("TextView") && !app.responder.contains("FieldEditor") }
         app.key("up", "cmd") // to the start
-        for _ in 0..<6 { app.key("right") } // after "Review"
-        await app.click("prompt.dictate") { app.dictationPhase == "listening" }
+        app.key("right", "opt") // after "Review"
+        await app.tap("prompt.dictate") { app.dictationPhase == "listening" }
         app.say("very")
         await app.wait("heard in the middle") { app.body == "Review very the diff." }
         app.say("very carefully", end: true)
@@ -145,18 +157,20 @@ private extension AppDriver {
         _ = try app.call(["cmd": "promptEdit", "prompt": "Spoken", "body": "Review very carefully! Twice. the diff."])
         await app.wait("text put back") { ((try? app.call(["cmd": "focusedText"]))?["text"] as? String) == app.body }
         app.key("up", "cmd")
-        for _ in 0..<29 { app.key("right") } // after "Twice."
+        for _ in 0..<4 { app.key("right", "opt") } // after "Twice": word by word, fewer keys than letter by letter
+        app.key("right") // after "Twice."
         // A selection is replaced by what is said.
-        await app.click("prompt.dictation.done") { app.dictation.isEmpty }
-        for _ in 0..<6 { app.key("left", "shift") } // "Twice."
+        await app.tap("prompt.dictation.done") { app.dictation.isEmpty }
+        app.key("left", "opt", "shift") // "Twice."
         await app.wait("selected") { ((try? app.call(["cmd": "focusedText"]))?["selection"] as? [Int]) == [23, 6] }
-        await app.click("prompt.dictate") { app.dictationPhase == "listening" }
+        await app.tap("prompt.dictate") { app.dictationPhase == "listening" }
         // What is selected stays until there is a word to put in its place: listening alone removes nothing.
-        try await Task.sleep(nanoseconds: 300_000_000)
+        // (Removing it would happen as listening starts; the pause below gives it more time to show.)
+        try await Task.sleep(nanoseconds: 100_000_000)
         #expect(app.body == "Review very carefully! Twice. the diff.")
-        await app.click("prompt.dictation.mic") { app.dictationPhase == "paused" }
+        await app.tap("prompt.dictation.mic") { app.dictationPhase == "paused" }
         #expect(app.body == "Review very carefully! Twice. the diff.")
-        await app.click("prompt.dictation.mic") { app.dictationPhase == "listening" }
+        await app.tap("prompt.dictation.mic") { app.dictationPhase == "listening" }
         app.say("Then again.", end: true)
         await app.wait("selection replaced") { app.body == "Review very carefully! Then again. the diff." }
 
@@ -170,8 +184,8 @@ private extension AppDriver {
         // Deleting the prompt that is being dictated into turns the microphone off.
         await app.click("toolbar.prompts") { app.bool("showPrompts") }
         await app.click("prompts.row.Spoken") { app.string("selectedPrompt") == "Spoken" }
-        await app.click("prompt.dictate") { app.dictationPhase == "listening" }
-        await app.click("prompt.delete") { (app.state["prompts"] as? [[String: Any]] ?? []).first { $0["title"] as? String == "Spoken" }?["deleted"] as? Bool == true }
+        await app.tap("prompt.dictate") { app.dictationPhase == "listening" }
+        await app.tap("prompt.delete") { (app.state["prompts"] as? [[String: Any]] ?? []).first { $0["title"] as? String == "Spoken" }?["deleted"] as? Bool == true }
         await app.wait("microphone off") { app.dictation.isEmpty }
         #expect(!app.say("too late"))
     }

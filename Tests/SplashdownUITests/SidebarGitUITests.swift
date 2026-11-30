@@ -74,24 +74,10 @@ esac
         #expect(git("log", "-1", "--format=%s", "main", in: remote) == "Describe the change")
         await app.wait("clean again") { repos(app) == ["proj main changed:0 ahead:0 behind:0 conflicts:false"] && tasks(app) == ["pull:true", "commit:false", "commitAndPush:false"] }
 
-        // Commit on its own does not push.
-        try "more\n".write(to: proj.appendingPathComponent("more.txt"), atomically: true, encoding: .utf8)
-        await app.wait("second change seen") { tasks(app).contains("commit:true") }
-        await app.click("repos.commit") { (app.state["repoResult"] as? [String]) == ["proj: committed 1 file"] }
-        await app.wait("ahead") { repos(app) == ["proj main changed:0 ahead:1 behind:0 conflicts:false"] && app.string("repoChanges") == "Committed, not pushed" }
-
-        // On a branch, Merge to main appears; it commits what is left, merges and pushes main.
-        git("checkout", "-b", "feature", in: proj)
-        try "feature\n".write(to: proj.appendingPathComponent("feature.txt"), atomically: true, encoding: .utf8)
-        await app.wait("branch seen") { tasks(app).contains("mergeToMain:true") && app.string("repoMain") == "main" }
-        await app.click("repos.mergeToMain") { (app.state["repoResult"] as? [String])?.first?.contains("merged feature into main") == true }
-        #expect(app.state["repoResult"] as? [String] == ["proj: committed, merged feature into main, pushed"])
-        #expect(git("log", "-1", "--format=%s", "main", in: remote) == "Describe the change")
-        #expect(git("ls-tree", "--name-only", "main", in: remote).contains("feature.txt"))
+        // Commit alone and Merge to main are each checked in RepoModeTests (eachGitButtonDoesItsOwnPart,
+        // mergesABranchIntoMainWhetherOrNotMainIsCheckedOut); here, that a failure is shown.
 
         // A failure stays in sight under the buttons: pulling while the remote cannot be reached.
-        git("checkout", "main", in: proj)
-        await app.wait("main again") { tasks(app) == ["pull:true", "commit:false", "commitAndPush:false"] }
         let away = home.appendingPathComponent("origin-away.git")
         try FileManager.default.moveItem(at: remote, to: away)
         await app.click("repos.pull") { app.string("repoError").contains("could not reach the remote of proj") }
@@ -220,6 +206,7 @@ esac
         // Coming back later: what was asked, the answer, the uncommitted report, and the next steps.
         await app.wait("summary") {
             bar(app)["state"] as? String == "Done" && bar(app)["git"] as? String == "1 file not committed on faster-login"
+                && bar(app)["steps"] as? [String] == ["Commit", "Commit & Push", "report.md"]
         }
         #expect(bar(app)["prompt"] as? String == "Find out why login is slow")
         #expect(bar(app)["detail"] as? String == "Token refresh runs twice. Details in report.md.")
@@ -232,11 +219,15 @@ esac
 
         // Commit & Push, then the branch is not in main yet: Merge to main is next.
         await app.click("status.git.commitAndPush") { (bar(app)["git"] as? String) == "1 commit on faster-login, not in main" }
-        #expect(bar(app)["steps"] as? [String] == ["Merge to main", "report.md"])
+        // The steps follow a moment after the git line, from the next look at the repository.
+        #expect(await app.wait("merge to main is next") { bar(app)["steps"] as? [String] == ["Merge to main", "report.md"] }, "\(bar(app))")
         #expect(git("log", "-1", "--format=%s", "faster-login", in: remote) == "Describe the change")
 
         // Merged: everything is done, nothing left to press but the document.
-        await app.click("status.git.mergeToMain") { bar(app)["allDone"] as? Bool == true }
+        // After a push the repository is looked at again before the button is drawn; on a busy Mac that
+        // takes longer than a click's own wait for its control.
+        await app.wait("merge button", timeout: 15) { ((try? app.call(["cmd": "ids"]))?["ids"] as? [String: Any])?["status.git.mergeToMain"] != nil }
+        await app.click("status.git.mergeToMain") { bar(app)["allDone"] as? Bool == true && bar(app)["steps"] as? [String] == ["report.md"] }
         #expect(bar(app)["state"] as? String == "All done")
         #expect(bar(app)["git"] as? String == "faster-login is in main")
         #expect(bar(app)["steps"] as? [String] == ["report.md"])

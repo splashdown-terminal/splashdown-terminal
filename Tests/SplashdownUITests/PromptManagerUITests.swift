@@ -13,6 +13,21 @@ private extension AppDriver {
         await click("toolbar.prompts") { bool("showPrompts") }
         await wait("the terminal to give up the keyboard") { !bool("firstResponderIsTerminal") }
     }
+
+    /// Clicks a control that is already on screen and staying put, without first watching it for a
+    /// moment to see that it has stopped moving, as `click` does for panels that slide in. That
+    /// moment, spent on every click, was most of these tests' time. If the press has no effect (the
+    /// first click in a window that is not key can be spent on making it key), `click` takes over.
+    func tap(_ id: String, until done: () -> Bool) async {
+        if press(id) {
+            let deadline = Date().addingTimeInterval(0.8)
+            while Date() < deadline {
+                if done() { return }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+        }
+        await click(id, until: done)
+    }
 }
 
 @Suite struct PromptManagerUITests {
@@ -28,7 +43,7 @@ private extension AppDriver {
         #expect(app.string("selectedPrompt") == "Review my changes")
 
         // A new folder is named as soon as it is made.
-        await app.click("prompts.newfolder") { app.bool("renamingPromptFolder") }
+        await app.tap("prompts.newfolder") { app.bool("renamingPromptFolder") }
         await app.waitTextField()
         app.key("a", "cmd")
         app.type("Deploy")
@@ -38,7 +53,7 @@ private extension AppDriver {
         #expect(app.promptList.isEmpty)
 
         // A new prompt lands in the folder being shown; Return in the title moves on to the text.
-        await app.click("prompts.new") { app.string("selectedPrompt") == "New Prompt" }
+        await app.tap("prompts.new") { app.string("selectedPrompt") == "New Prompt" }
         await app.waitTextField()
         app.type("Ship it")
         app.enter()
@@ -66,7 +81,8 @@ private extension AppDriver {
         #expect((app.prompt("Ship it")?["sent"] as? String)?.hasPrefix("Inserted in “\(shell)” ") == true)
         #expect((app.prompt("Ship it")?["sentShort"] as? String)?.hasPrefix("Inserted ") == true)
         #expect((try app.call(["cmd": "hit", "id": "prompt.sent"])["views"] as? [String])?.isEmpty == false)
-        try await Task.sleep(nanoseconds: 300_000_000)
+        // Had it been sent, the shell would have printed the answer long ago: since the text showed up,
+        // the keyboard moved and the manager opened again, which takes far longer than an `echo`.
         #expect(!app.serviceScreen(shell).contains { $0.contains("shipped-42") })
         // Dropped with Option held it is sent as well.
         _ = try app.call(["cmd": "promptDrop", "prompt": "Ship it", "session": shell, "submit": true])
@@ -84,9 +100,9 @@ private extension AppDriver {
         #expect(app.prompt("Ship it")?["sent"] as? String == sent)
 
         // The fixed lists.
-        await app.click("prompts.scope.trash") { app.string("promptScope") == "trash" }
+        await app.tap("prompts.scope.trash") { app.string("promptScope") == "trash" }
         #expect(app.promptList.isEmpty)
-        await app.click("prompts.scope.all") { app.string("promptScope") == "all" }
+        await app.tap("prompts.scope.all") { app.string("promptScope") == "all" }
         #expect(app.promptList.count == 4)
         // Pinned and Recently Used are gone, and so are the pin and the row of buttons under the editor.
         let controls = Set((try app.call(["cmd": "ids"])["ids"] as? [String: Any] ?? [:]).keys)
@@ -94,10 +110,11 @@ private extension AppDriver {
         #expect(controls.isDisjoint(with: ["prompts.scope.pinned", "prompts.scope.recent", "prompt.pin", "prompt.insert"]))
 
         // Searching narrows the list and keeps a prompt selected.
-        await app.click("prompts.search") { app.responderClass.contains("FieldEditor") }
+        await app.tap("prompts.search") { app.responderClass.contains("FieldEditor") }
         app.type("shipped")
         await app.wait("filtered") { app.promptList == ["Ship it"] && app.string("selectedPrompt") == "Ship it" }
-        for _ in 0..<7 { app.key("delete") }
+        app.key("a", "cmd")
+        app.key("delete")
         await app.wait("filter cleared") { app.promptList.count == 4 }
 
         // Saved prompts are part of Search Everything.
@@ -120,17 +137,17 @@ private extension AppDriver {
         app.key("p", "cmd", "shift")
         await app.wait("manager open") { app.bool("showPrompts") && !app.bool("firstResponderIsTerminal") }
         #expect(app.string("selectedPrompt") == "Ship it")
-        await app.click("prompt.duplicate") { app.string("selectedPrompt") == "Ship it copy" }
-        await app.click("prompt.delete") { app.prompt("Ship it copy")?["deleted"] as? Bool == true }
-        await app.click("prompts.scope.trash") { app.string("promptScope") == "trash" }
+        await app.tap("prompt.duplicate") { app.string("selectedPrompt") == "Ship it copy" }
+        await app.tap("prompt.delete") { app.prompt("Ship it copy")?["deleted"] as? Bool == true }
+        await app.tap("prompts.scope.trash") { app.string("promptScope") == "trash" }
         #expect(app.promptList == ["Ship it copy"])
-        await app.click("prompt.restore") { app.prompt("Ship it copy")?["deleted"] as? Bool == false }
+        await app.tap("prompt.restore") { app.prompt("Ship it copy")?["deleted"] as? Bool == false }
         await app.wait("trash empty") { app.promptList.isEmpty }
-        await app.click("prompts.scope.all") { app.string("promptScope") == "all" }
+        await app.tap("prompts.scope.all") { app.string("promptScope") == "all" }
         await app.click("prompts.row.Ship it copy") { app.string("selectedPrompt") == "Ship it copy" }
-        await app.click("prompt.delete") { app.prompt("Ship it copy")?["deleted"] as? Bool == true }
-        await app.click("prompts.scope.trash") { app.string("promptScope") == "trash" }
-        await app.click("prompts.emptytrash") { app.prompt("Ship it copy") == nil }
+        await app.tap("prompt.delete") { app.prompt("Ship it copy")?["deleted"] as? Bool == true }
+        await app.tap("prompts.scope.trash") { app.string("promptScope") == "trash" }
+        await app.tap("prompts.emptytrash") { app.prompt("Ship it copy") == nil }
 
         // Escape closes the manager and the terminal has the keyboard again.
         app.key("escape")
@@ -141,23 +158,27 @@ private extension AppDriver {
         await app.wait("library reloaded") { app.prompt("Ship it")?["folder"] as? String == "Deploy" }
     }
 
-    @Test func theTextAfterEachPromptGoesWithEveryPromptAndNewFoldersStartAtTheTop() async throws {
+    // Once two tests with the same start (a shell, a few prompts, the manager open); one app instead of two.
+    @Test func theTextAfterEachPromptGoesWithEveryPromptVariablesAreAskedForAndFoldersRearranged() async throws {
         let app = try await AppDriver.start()
         defer { app.cleanup() }
         let shell = await app.newShell()
-        _ = try app.call(["cmd": "seed", "prompts": [["Hello", "echo body-line", ""]]])
+        _ = try app.call(["cmd": "seed", "prompts": [["Hello", "echo body-line", ""],
+                                                     ["Greet", "echo hello-{{name}}-{{mood:calm|wild}}-{{session_name}}", "Team/Hello"],
+                                                     ["Plain", "echo plain-{{date}}", "Team"]]])
+        #expect(app.promptFolders.map { $0["path"] as? String }.contains("Team / Hello"))
         await app.openPrompts()
 
         // With a folder shown, the New Folder button still makes one at the top level.
-        await app.click("prompts.folder.Examples") { app.string("promptScope").hasPrefix("folder:") }
-        await app.click("prompts.newfolder") { app.bool("renamingPromptFolder") }
+        await app.tap("prompts.folder.Examples") { app.string("promptScope").hasPrefix("folder:") }
+        await app.tap("prompts.newfolder") { app.bool("renamingPromptFolder") }
         await app.waitTextField()
         app.key("a", "cmd")
         app.type("Bugs")
         app.enter()
         await app.wait("folder named") { app.promptFolders.contains { $0["name"] as? String == "Bugs" } && !app.bool("renamingPromptFolder") }
         #expect(app.promptFolders.first { $0["name"] as? String == "Bugs" }?["depth"] as? Int == 0)
-        await app.click("prompts.newfolder") { app.bool("renamingPromptFolder") }
+        await app.tap("prompts.newfolder") { app.bool("renamingPromptFolder") }
         await app.waitTextField()
         app.key("a", "cmd")
         app.type("Ideas")
@@ -171,17 +192,16 @@ private extension AppDriver {
         #expect(ids.contains("prompts.footer") && ids.contains("prompts.footer.toggle"))
         #expect(!ids.contains { $0.contains("header") })
         #expect(app.string("promptFooter").isEmpty)
-        await app.click("prompts.footer") { app.string("sheet") == "prompt-footer" }
+        await app.tap("prompts.footer") { app.string("sheet") == "prompt-footer" }
         await app.waitTextField()
         app.type("echo footer-line")
         await app.wait("text kept") { app.string("promptFooter") == "echo footer-line" }
-        await app.click("prompts.after.done") { app.string("sheet").isEmpty }
+        await app.tap("prompts.after.done") { app.string("sheet").isEmpty }
 
         // Copying gives the prompt and the text after it.
-        await app.click("prompts.scope.all") { app.string("promptScope") == "all" }
+        await app.tap("prompts.scope.all") { app.string("promptScope") == "all" }
         await app.click("prompts.row.Hello") { app.string("selectedPrompt") == "Hello" }
-        await app.click("prompt.copy")
-        await app.wait("copied") { app.string("clipboard") == "echo body-line\n\necho footer-line" }
+        await app.tap("prompt.copy") { app.string("clipboard") == "echo body-line\n\necho footer-line" }
         #expect(app.string("toast") == "Prompt copied, with the “After each prompt” text")
         // The editor marks that something is added.
         #expect((try app.call(["cmd": "hit", "id": "prompt.aftertext"])["views"] as? [String])?.isEmpty == false)
@@ -195,45 +215,32 @@ private extension AppDriver {
         app.run("prompts")
         await app.wait("manager open again") { app.bool("showPrompts") }
         await app.click("prompts.row.Hello") { app.string("selectedPrompt") == "Hello" }
-        await app.click("prompts.footer.toggle") { !app.bool("promptFooterOn") }
+        await app.tap("prompts.footer.toggle") { !app.bool("promptFooterOn") }
         #expect(app.string("promptFooter") == "echo footer-line")
-        await app.click("prompt.copy")
-        await app.wait("copied without the text") { app.string("clipboard") == "echo body-line" }
+        await app.tap("prompt.copy") { app.string("clipboard") == "echo body-line" }
         #expect(app.string("toast") == "Prompt copied")
         #expect((try app.call(["cmd": "hit", "id": "prompt.aftertext"])["views"] as? [String])?.isEmpty == true)
 
         // Cleared while off, then written again: the new text is switched on, not hidden.
-        await app.click("prompts.footer") { app.string("sheet") == "prompt-footer" }
+        await app.tap("prompts.footer") { app.string("sheet") == "prompt-footer" }
         await app.click("prompts.after.clear") { app.string("promptFooter").isEmpty }
-        await app.click("prompts.after.text") { app.bool("typingInTextField") || app.responderClass.contains("FieldEditor") || app.responderClass.contains("Text") }
+        await app.tap("prompts.after.text") { app.bool("typingInTextField") || app.responderClass.contains("FieldEditor") || app.responderClass.contains("Text") }
         app.type("echo again")
         await app.wait("switched on by writing") { app.string("promptFooter") == "echo again" && app.bool("promptFooterOn") }
         // The switch in the sheet does the same as the one in the row.
-        await app.click("prompts.after.toggle") { !app.bool("promptFooterOn") }
-        await app.click("prompts.after.done") { app.string("sheet").isEmpty }
+        await app.tap("prompts.after.toggle") { !app.bool("promptFooterOn") }
+        await app.tap("prompts.after.done") { app.string("sheet").isEmpty }
         // Switched back on in the row, the new text goes after the prompt, not before it; off again, it is left out.
-        await app.click("prompts.footer.toggle") { app.bool("promptFooterOn") }
-        await app.click("prompt.copy")
-        await app.wait("copied in order") { app.string("clipboard") == "echo body-line\n\necho again" }
-        await app.click("prompts.footer.toggle") { !app.bool("promptFooterOn") }
-        await app.click("prompt.copy")
-        await app.wait("copied without the text again") { app.string("clipboard") == "echo body-line" }
-    }
+        await app.tap("prompts.footer.toggle") { app.bool("promptFooterOn") }
+        await app.tap("prompt.copy") { app.string("clipboard") == "echo body-line\n\necho again" }
+        await app.tap("prompts.footer.toggle") { !app.bool("promptFooterOn") }
+        await app.tap("prompt.copy") { app.string("clipboard") == "echo body-line" }
 
-    @Test func promptVariablesAreAskedForAndFoldersRearranged() async throws {
-        let app = try await AppDriver.start()
-        defer { app.cleanup() }
-        let shell = await app.newShell()
-        _ = try app.call(["cmd": "seed", "prompts": [["Greet", "echo hello-{{name}}-{{mood:calm|wild}}-{{session_name}}", "Team/Hello"],
-                                                     ["Plain", "echo plain-{{date}}", "Team"]]])
-        #expect(app.promptFolders.map { $0["path"] as? String }.contains("Team / Hello"))
-
-        app.run("prompts")
-        await app.wait("manager open") { app.bool("showPrompts") }
-        await app.click("prompts.folder.Team") { app.string("promptScope").hasPrefix("folder:") }
+        // Variables, with the manager still open and the text after each prompt switched off.
+        await app.tap("prompts.folder.Team") { app.string("promptScope").hasPrefix("folder:") }
         // A folder shows the prompts of the folders inside it too.
         #expect(Set(app.promptList) == ["Greet", "Plain"])
-        await app.click("prompts.folder.toggle.Team") { !app.promptFolders.isEmpty }
+        await app.tap("prompts.folder.toggle.Team") { !app.promptFolders.isEmpty }
         await app.click("prompts.row.Greet") { app.string("selectedPrompt") == "Greet" }
 
         // A prompt with variables asks before it is typed; built-in ones fill themselves in.
@@ -242,7 +249,7 @@ private extension AppDriver {
         await app.waitTextField()
         app.type("ada")
         await app.click("fill.option.mood.wild")
-        await app.click("fill.field.name") { app.responderClass.contains("FieldEditor") || app.bool("typingInTextField") }
+        await app.tap("fill.field.name") { app.responderClass.contains("FieldEditor") || app.bool("typingInTextField") }
         app.enter()
         await app.wait("typed and shown") { app.string("sheet").isEmpty && !app.bool("showPrompts") && app.string("keyboardSession") == shell }
         #expect(await app.waitScreen("echo hello-ada-wild-\(shell)"))

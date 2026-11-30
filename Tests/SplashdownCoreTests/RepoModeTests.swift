@@ -13,10 +13,8 @@ private struct Sandbox {
 
     func clone(_ name: String) -> String {
         let path = dir.appendingPathComponent(name).path
-        Repos.git(["clone", remote, path], in: dir.path)
-        for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false")] {
-            Repos.git(["config", key, value], in: path)
-        }
+        // The settings go in with the clone: one git command, not four.
+        Repos.git(["clone", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", remote, path], in: dir.path)
         Repos.git(["checkout", "-B", "main"], in: path)
         return path
     }
@@ -254,6 +252,17 @@ private struct Sandbox {
         #expect(Repos.git(["rev-parse", "--abbrev-ref", "HEAD"], in: repo).out == "feature") // still on the branch
         Repos.git(["pull", "origin", "main"], in: other)
         #expect(box.read("g.txt", in: other) == "more\n" && box.read("o.txt", in: other) == "other\n")
+        // Main checked out in another worktree: mergesABranchIntoMainCheckedOutInAnotherWorktree, a test of
+        // its own so the two halves' few hundred git commands run side by side.
+    }
+
+    @Test func mergesABranchIntoMainCheckedOutInAnotherWorktree() throws {
+        let box = Sandbox()
+        defer { box.cleanup() }
+        let other = box.clone("other")
+        box.write("base\n", "a.txt", in: other)
+        box.write("other\n", "o.txt", in: other)
+        _ = try Repos.commitAndPush(root: other, resolver: nil, message: { _ in "Base" })
 
         // Main checked out in another worktree: the merge happens there, and its files follow.
         let tree = box.dir.appendingPathComponent("wt").path
