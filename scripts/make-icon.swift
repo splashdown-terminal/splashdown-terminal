@@ -1,11 +1,42 @@
-// Draws the Splashdown app icon (a rainbow bridge over a terminal prompt) and writes Resources/Splashdown.icns.
+// Makes the Splashdown app icon (a capsule under its parachute, splashing down) from the artwork in
+// Resources/icon-source.jpg, and writes Resources/Splashdown.icns, Resources/icon-1024.png and site/assets/icon.png.
 // Usage: swift scripts/make-icon.swift
 import AppKit
+
+let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+guard let source = NSImage(contentsOf: root.appendingPathComponent("Resources/icon-source.jpg")),
+      let art = source.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+    fatalError("Resources/icon-source.jpg is missing or unreadable")
+}
+
+// The artwork sits on a dark, nearly flat background. Find the bright drawing in it, so the icon can be
+// cropped to the drawing however the source image was framed.
+func drawingBounds(_ image: CGImage) -> (box: CGRect, background: NSColor) {
+    let w = image.width, h = image.height
+    var pixels = [UInt8](repeating: 0, count: w * h * 4)
+    let ctx = CGContext(data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+    var minX = w, minY = h, maxX = 0, maxY = 0
+    for y in 0..<h { for x in 0..<w {
+        let i = (y * w + x) * 4
+        if Int(pixels[i]) + Int(pixels[i + 1]) + Int(pixels[i + 2]) > 200 {
+            minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+        }
+    } }
+    // Background colour from a corner, which the drawing never reaches.
+    let bg = NSColor(srgbRed: CGFloat(pixels[0]) / 255, green: CGFloat(pixels[1]) / 255, blue: CGFloat(pixels[2]) / 255, alpha: 1)
+    // Row 0 of the bitmap context is the bottom of the image.
+    return (CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1), bg)
+}
+
+let (box, background) = drawingBounds(art)
 
 func draw(size: CGFloat) -> NSImage {
     let image = NSImage(size: NSSize(width: size, height: size))
     image.lockFocus()
     let ctx = NSGraphicsContext.current!.cgContext
+    ctx.interpolationQuality = .high
     let s = size / 1024
     // macOS icon grid: rounded square inset from the canvas.
     let rect = CGRect(x: 100 * s, y: 100 * s, width: 824 * s, height: 824 * s)
@@ -13,49 +44,19 @@ func draw(size: CGFloat) -> NSImage {
     ctx.saveGState()
     ctx.setShadow(offset: CGSize(width: 0, height: -10 * s), blur: 24 * s, color: NSColor.black.withAlphaComponent(0.35).cgColor)
     ctx.addPath(path)
-    ctx.setFillColor(NSColor(srgbRed: 0.04, green: 0.05, blue: 0.08, alpha: 1).cgColor)
+    ctx.setFillColor(background.cgColor)
     ctx.fillPath()
     ctx.restoreGState()
 
+    // The drawing fills about four fifths of the square, centred.
     ctx.saveGState()
     ctx.addPath(path)
     ctx.clip()
-    let space = CGColorSpaceCreateDeviceRGB()
-    let background = CGGradient(colorsSpace: space, colors: [
-        NSColor(srgbRed: 0.09, green: 0.11, blue: 0.19, alpha: 1).cgColor,
-        NSColor(srgbRed: 0.03, green: 0.04, blue: 0.07, alpha: 1).cgColor,
-    ] as CFArray, locations: [0, 1])!
-    ctx.drawLinearGradient(background, start: CGPoint(x: 512 * s, y: 924 * s), end: CGPoint(x: 512 * s, y: 100 * s), options: [])
-
-    // The bridge: concentric arcs in the aurora colours.
-    let colors: [(CGFloat, CGFloat, CGFloat)] = [(0.37, 0.88, 0.78), (0.44, 0.69, 1.0), (0.70, 0.55, 1.0), (1.0, 0.56, 0.72)]
-    let center = CGPoint(x: 512 * s, y: 372 * s)
-    for (index, c) in colors.enumerated() {
-        let radius = (330 - CGFloat(index) * 62) * s
-        ctx.setStrokeColor(NSColor(srgbRed: c.0, green: c.1, blue: c.2, alpha: 1).cgColor)
-        ctx.setLineWidth(40 * s)
-        ctx.setLineCap(.round)
-        ctx.addArc(center: center, radius: radius, startAngle: .pi, endAngle: 0, clockwise: true)
-        ctx.strokePath()
-    }
-    // A soft glow under the arcs.
-    let glow = CGGradient(colorsSpace: space, colors: [
-        NSColor(srgbRed: 0.44, green: 0.69, blue: 1.0, alpha: 0.28).cgColor,
-        NSColor(srgbRed: 0.44, green: 0.69, blue: 1.0, alpha: 0).cgColor,
-    ] as CFArray, locations: [0, 1])!
-    ctx.drawRadialGradient(glow, startCenter: center, startRadius: 0, endCenter: center, endRadius: 420 * s, options: [])
-
-    // Prompt chevron and cursor: this is a terminal.
-    ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.95).cgColor)
-    ctx.setLineWidth(38 * s)
-    ctx.setLineCap(.round)
-    ctx.setLineJoin(.round)
-    ctx.move(to: CGPoint(x: 372 * s, y: 300 * s))
-    ctx.addLine(to: CGPoint(x: 452 * s, y: 236 * s))
-    ctx.addLine(to: CGPoint(x: 372 * s, y: 172 * s))
-    ctx.strokePath()
-    ctx.setFillColor(NSColor.white.withAlphaComponent(0.95).cgColor)
-    ctx.fill(CGRect(x: 508 * s, y: 160 * s, width: 150 * s, height: 34 * s))
+    let target = 824 * 0.80 * s
+    let scale = target / max(box.width, box.height)
+    let artSize = CGSize(width: CGFloat(art.width) * scale, height: CGFloat(art.height) * scale)
+    let origin = CGPoint(x: 512 * s - box.midX * scale, y: 512 * s - box.midY * scale)
+    ctx.draw(art, in: CGRect(origin: origin, size: artSize))
     ctx.restoreGState()
 
     // Hairline edge.
@@ -78,7 +79,6 @@ func png(_ image: NSImage, pixels: Int) -> Data {
     return rep.representation(using: .png, properties: [:])!
 }
 
-let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
 let iconset = root.appendingPathComponent("Resources/Splashdown.iconset")
 try? FileManager.default.removeItem(at: iconset)
 try FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: true)
@@ -87,6 +87,7 @@ for (name, pixels) in [("16x16", 16), ("16x16@2x", 32), ("32x32", 32), ("32x32@2
     try png(draw(size: CGFloat(pixels)), pixels: pixels).write(to: iconset.appendingPathComponent("icon_\(name).png"))
 }
 try png(draw(size: 1024), pixels: 1024).write(to: root.appendingPathComponent("Resources/icon-1024.png"))
+try png(draw(size: 512), pixels: 512).write(to: root.appendingPathComponent("site/assets/icon.png"))
 let tool = Process()
 tool.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
 tool.arguments = ["-c", "icns", iconset.path, "-o", root.appendingPathComponent("Resources/Splashdown.icns").path]
