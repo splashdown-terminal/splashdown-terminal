@@ -237,7 +237,7 @@ public struct AgentCatalog: Equatable, Sendable {
 
     // MARK: Built-in agents
 
-    /// What is true of each built-in agent, as run on 2026-11-28 (see docs/STATUS.md).
+    /// What is true of each built-in agent, as run on 2026-11-28.
     public static let builtIn: [AgentDefinition] = {
         var claude = AgentDefinition(id: "claude", name: "Claude Code", command: "claude")
         claude.resume = "claude --resume {id}"

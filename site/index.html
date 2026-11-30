@@ -108,10 +108,10 @@
     <h1>The terminal for people who run eight agents and twelve services at once.</h1>
     <p class="lede">Splashdown keeps every shell, service, port forward and AI agent in one window, tells you which of them is waiting for you, and brings all of it back after a restart.</p>
     <div class="install">
-      <div class="cmd" id="install-cmd"><b>$ </b>gh release download -R splashdown-terminal/splashdown-terminal -p 'Splashdown-*.dmg'</div>
+      <div class="cmd" id="install-cmd"><b>$ </b>curl -fsSL https://raw.githubusercontent.com/splashdown-terminal/splashdown-terminal/main/install.sh | bash</div>
       <button class="copy" id="copy-install" type="button">Copy</button>
     </div>
-    <p class="note">The repository is private for now, so the download needs access to it. Building from source takes one command: <code>scripts/make-dmg.sh</code>.</p>
+    <p class="note">Free and open source (MIT). The script downloads the latest <a href="https://github.com/splashdown-terminal/splashdown-terminal/releases">release</a> and checks its checksum. Building from source takes one command: <code>scripts/make-dmg.sh</code>.</p>
     <figure>
       <img class="shot" src="assets/02-action-list.png" width="2000" height="1110" alt="Splashdown window: a sidebar of agents, services, port forwards and shells; three terminal panes; the Inbox with a permission prompt, a question and a failed service.">
       <figcaption>Four agents, four services, two port forwards and two shells in one context (workspace). The Inbox on the right holds everything that needs an answer. (Demo workspace; a script stands in for the agents.)</figcaption>
@@ -262,7 +262,7 @@
 <script>
   (function () {
     var button = document.getElementById("copy-install");
-    var command = "gh release download -R splashdown-terminal/splashdown-terminal -p 'Splashdown-*.dmg'";
+    var command = "curl -fsSL https://raw.githubusercontent.com/splashdown-terminal/splashdown-terminal/main/install.sh | bash";
     button.addEventListener("click", function () {
       var done = function () { button.textContent = "Copied"; setTimeout(function () { button.textContent = "Copy"; }, 1600); };
       var select = function () {

@@ -11,7 +11,7 @@ public enum ToolbarItem: String, Codable, CaseIterable, Sendable {
     /// Shown until the user says otherwise; Inbox and Todos are opt-in.
     /// Decided by the product owner (2026-11-28): Inbox and Todos are hidden until the user
     /// switches them on in Settings > Toolbar. This also applies to a config file written before
-    /// `toolbar-hidden` existed; that is intended, not an upgrade bug. See docs/STATUS.md.
+    /// `toolbar-hidden` existed; that is intended, not an upgrade bug.
     public static let shownByDefault: Set<ToolbarItem> = Set(allCases).subtracting([.actions, .todos])
 
     /// The name in the `toolbar-hidden` line of the settings file. Inbox and Usage were called

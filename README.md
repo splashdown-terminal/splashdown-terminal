@@ -41,24 +41,22 @@ script plays the agents.
 Requires macOS 14 or later.
 
 ```sh
-# From a release (needs access to this repository while it is private)
-gh release download -R splashdown-terminal/splashdown-terminal -p 'Splashdown-*.dmg'
-open Splashdown-*.dmg          # drag Splashdown to Applications
+# The latest release, checksum verified, into /Applications
+curl -fsSL https://raw.githubusercontent.com/splashdown-terminal/splashdown-terminal/main/install.sh | bash
 
 # Or build it yourself (Xcode 16 or later)
 git clone https://github.com/splashdown-terminal/splashdown-terminal && cd splashdown-terminal
-scripts/make-dmg.sh         # → dist/Splashdown-1.0.0.dmg
+scripts/make-dmg.sh         # → dist/Splashdown-<version>.dmg
 ```
+
+The disk image is also on the [Releases](https://github.com/splashdown-terminal/splashdown-terminal/releases)
+page: open it and drag Splashdown to Applications.
 
 The app is ad-hoc signed. Until it is signed with a Developer ID and notarised, macOS
 asks for confirmation the first time: right-click the app and choose Open, or run
 `xattr -dr com.apple.quarantine /Applications/Splashdown.app`.
 
-`install.sh` and `packaging/splashdown.rb` (a Homebrew cask) are ready for when the
-repository is public.
-
-Splashdown will be free. The repository is private for now and becomes public when the
-quality is judged sufficient; at launch it is public.
+A Homebrew cask is on its way (`packaging/splashdown.rb`). Splashdown is free and open source.
 
 ## Updating
 
@@ -297,15 +295,13 @@ Three layers, all run in parallel:
   with key and mouse events dispatched through AppKit, then checks what the terminal
   view shows.
 
-Current numbers are in the newest entries of [docs/status/](docs/status/).
-
 ## Status and known gaps
 
-See [docs/STATUS.md](docs/STATUS.md) for what was verified, how, and what is not
-done. The short version of what is missing for a public release: Developer ID
-signing and notarisation.
+Splashdown is young. The biggest gap: releases are not yet signed with a Developer ID or
+notarised, hence the confirmation above. Known problems and plans are in the
+[issues](https://github.com/splashdown-terminal/splashdown-terminal/issues); see
+[CONTRIBUTING.md](CONTRIBUTING.md) to help and [SECURITY.md](SECURITY.md) to report a security problem.
 
 ## Licence
 
-Copyright © 2026 Splashdown. All rights reserved. See [LICENSE](LICENSE).
-Splashdown includes SwiftTerm under the MIT licence; see [NOTICE](NOTICE).
+MIT, see [LICENSE](LICENSE). Splashdown includes SwiftTerm, also under the MIT licence; see [NOTICE](NOTICE).

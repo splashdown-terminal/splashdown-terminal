@@ -1,7 +1,6 @@
 #!/bin/bash
 # Installs Splashdown into /Applications.
 #   curl -fsSL https://raw.githubusercontent.com/splashdown-terminal/splashdown-terminal/main/install.sh | bash
-# While the repository is private, run it from a clone, or use:  gh release download -R splashdown-terminal/splashdown-terminal
 set -euo pipefail
 REPO="splashdown-terminal/splashdown-terminal"
 TMP="$(mktemp -d)"

@@ -4,8 +4,14 @@ Splashdown is a macOS terminal for many sessions and several AI agents at once: 
 background service that owns the sessions, and a CLI. Swift package, no Xcode project.
 
 This file is the short version. Details: `docs/AGENT-TOOLS.md` (looking at the app),
-`docs/ARCHITECTURE.md` (where things are), `docs/SECURITY.md`, `docs/status/` (what was built and
-verified, one file per piece of work: `grep -ril "word" docs/status`, then read that file).
+`docs/ARCHITECTURE.md` (where things are), `docs/SECURITY.md`. What was built and verified, one file
+per piece of work, is in the private notes at `../splashdown-internal/status/`
+(`grep -ril "word" ../splashdown-internal/status`, then read that file), when you have that checkout.
+
+**This repository is public.** Never commit notes, research, plans, personal paths, machine details,
+tokens or anything about the owner here; internal notes go in `../splashdown-internal`.
+The history was rewritten on 2026-11-30: a branch started before that is moved over with
+`git rebase --onto origin/main <old main commit it started from> <branch>`, never merged.
 
 ## Seeing what you changed
 
@@ -79,9 +85,9 @@ action, a panel, a named control).
 - **Expose state, not pixels, to tests**: add a key to `AutomationServer.state()` (`Sources/SplashdownUI/App.swift`).
 - **Every bug fixed gets a test** that fails without the fix. UI tests are sentences:
   `aSnapshotShowsTheTerminalsTextOnItsBackground`.
-- **Record what was and was not verified** in a new file `docs/status/YYYY-MM-DD-what-it-is.md`, with the
-  names of the tests. Say plainly what nobody has looked at. Never append to `docs/STATUS.md` (it only
-  says how the folder works) and never edit another session's entry.
+- **Record what was and was not verified** in a new file `../splashdown-internal/status/YYYY-MM-DD-what-it-is.md`
+  (commit and push it there, not here), with the names of the tests. Say plainly what nobody has
+  looked at. Never edit another session's entry. No internal checkout? Put it in the pull request.
 - Comments say why, in plain words. No new dependencies without asking. `workspace.json` and the
-  protocol keep old names readable (see `docs/status/2026-11-26-realm-is-now-called-context.md`).
+  protocol keep old names readable (a context was once called a realm).
 - Environment switches (`SPLASHDOWN_*`) are listed in `docs/AGENT-TOOLS.md`.
