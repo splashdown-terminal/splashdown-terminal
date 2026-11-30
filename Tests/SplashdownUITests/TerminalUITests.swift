@@ -1,7 +1,31 @@
 import Foundation
+import SplashdownDaemonKit
 import Testing
 
 @Suite struct TerminalUITests {
+    /// An agent that restarts Splashdown from its own terminal passes that session's variables on to the
+    /// app. The service treats a process claiming a session it is not running under as untrusted and shows
+    /// it no terminals, so the app must start itself again without them, and still work afterwards.
+    @Test func anAppStartedFromInsideASessionDropsThatSessionsIdentity() async throws {
+        let app = try await AppDriver.start(environment: [
+            "SPLASHDOWN_SESSION_ID": "AAAAAAAA-0000-0000-0000-000000000000",
+            "SPLASHDOWN_SOCKET": "/tmp/not-this-apps-service.sock",
+        ])
+        defer { app.cleanup() }
+        let state = try app.call(["cmd": "state"])
+        #expect(state["launchedWithSessionID"] as? Bool == false)
+        // What the service reads: the environment the process was started with.
+        if let pid = app.process?.processIdentifier {
+            let seen = ProcInfo.environment(pid)
+            #expect(seen["SPLASHDOWN_SESSION_ID"] == nil && seen["SPLASHDOWN_SOCKET"] == nil)
+            #expect(seen["SPLASHDOWN_TEST_MODE"] == "1", "the rest of the environment is kept")
+        }
+        let shell = await app.newShell()
+        app.command("echo here-$((6*7))")
+        #expect(await app.waitScreen("here-42", in: shell, timeout: 8))
+        #expect(state["serviceRefusal"] as? String == "")
+    }
+
     /// The program in a pane must always be told the size the pane really has. When it is not,
     /// full-screen programs such as Claude Code draw for the wrong width and their lines wrap
     /// over each other.

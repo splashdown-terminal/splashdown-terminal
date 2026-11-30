@@ -9,6 +9,8 @@ import Testing
 final class AppDriver: @unchecked Sendable {
     let home: URL
     let socket: String
+    /// Added to the clean environment the app starts with.
+    let extraEnvironment: [String: String]
     private(set) var process: Process?
     private let lock = NSLock()
 
@@ -21,18 +23,19 @@ final class AppDriver: @unchecked Sendable {
 
     /// Starts an app instance, waiting for a free slot: each instance is a full app plus its
     /// background service, and running all tests' instances at once starves them of CPU.
-    static func start(home: URL? = nil) async throws -> AppDriver {
+    static func start(home: URL? = nil, environment: [String: String] = [:]) async throws -> AppDriver {
         await Slots.shared.acquire()
         do {
-            return try AppDriver(home: home)
+            return try AppDriver(home: home, environment: environment)
         } catch {
             await Slots.shared.release()
             throw error
         }
     }
 
-    private init(home existing: URL? = nil) throws {
+    private init(home existing: URL? = nil, environment: [String: String] = [:]) throws {
         home = existing ?? URL(fileURLWithPath: "/tmp/bfui-\(UUID().uuidString.prefix(8))")
+        extraEnvironment = environment
         socket = home.appendingPathComponent("auto.sock").path
         try FileManager.default.createDirectory(at: userHome, withIntermediateDirectories: true)
         // A login shell adds the Mac's own folders (/etc/paths.d: Homebrew and others) to PATH. Tests
@@ -80,6 +83,7 @@ final class AppDriver: @unchecked Sendable {
         if let profiles = ProcessInfo.processInfo.environment["SPLASHDOWN_UI_PROFILE_DIR"] {
             env["LLVM_PROFILE_FILE"] = profiles + "/ui-%p-%m.profraw"
         }
+        for (key, value) in extraEnvironment { env[key] = value }
         p.environment = env
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice

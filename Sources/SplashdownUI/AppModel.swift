@@ -129,6 +129,8 @@ public final class AppModel: ObservableObject {
     @Published public var dropdown: Dropdown?
     @Published public var zoomed = false
     @Published public var toast: String?
+    /// What the service said when it refused this app, if it did (it then shows no terminals).
+    public var serviceRefusal: String?
     /// Words being spoken into a session or a prompt, while that goes on.
     @Published public var dictation: DictationState?
     @Published public var renamingSessionID: ID?
@@ -391,6 +393,14 @@ public final class AppModel: ObservableObject {
         client.onOutput = { [weak self] id, data, replay in self?.controllers[id]?.feed(data, replay: replay) }
         client.onEvent = { [weak self] event, id, title, body in self?.handle(event, id, title, body) }
         client.onDisconnect = { [weak self] in self?.lostConnection() }
+        // Refused requests otherwise leave nothing on screen but empty terminals. Once per connection.
+        var noticedRefusal = false
+        client.onError = { [weak self] text in
+            guard let self, !noticedRefusal, let notice = LaunchEnvironment.refusalNotice(forServiceError: text) else { return }
+            noticedRefusal = true
+            self.serviceRefusal = notice
+            self.show(notice, seconds: nil)
+        }
         client.start(clientName: "app")
     }
 

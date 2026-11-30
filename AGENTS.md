@@ -43,6 +43,9 @@ display) goes in your report as "not verified", never as done.
   or `scripts/demo/stage.sh` to try something out, do not `pkill Splashdown`, and do not call a
   `splashdownctl` with `SPLASHDOWN_SOCKET`/`SPLASHDOWN_SESSION_ID` set (a shell inside Splashdown has them; the
   scripts here unset them). `scripts/bf` is the safe way to run the app.
+  Do not start or restart the owner's app from a terminal inside Splashdown either (`open`, the binary):
+  ask the owner to open it from the Dock. Started from a session it inherits that session's variables;
+  the app now drops them at launch, but older builds come up with every terminal empty.
 - **Tests: `scripts/test.sh`, never a bare `swift test` in a loop or in the background.**
   The script takes a lock for the whole Mac, so runs from different sessions queue instead of
   starving each other into timeouts. `scripts/test.sh --filter Name` runs part of it. Wait for a run

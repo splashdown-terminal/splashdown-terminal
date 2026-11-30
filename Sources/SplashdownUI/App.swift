@@ -8,11 +8,25 @@ public enum SplashdownApplication {
     /// Entry point of the app.
     @MainActor
     public static func run() {
+        dropInheritedSession()
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
         app.setActivationPolicy(AppDelegate.testMode ? .accessory : .regular)
         withExtendedLifetime(delegate) { app.run() }
+    }
+
+    /// Started from inside a session, the app would claim to be that session and the service would not
+    /// let it show any terminal (see `LaunchEnvironment`). The service reads the environment a process
+    /// was started with, so changing our own is not enough: start this program again, in the same
+    /// process (same pid, so whatever started it still recognises it), without the session's variables.
+    static func dropInheritedSession() {
+        guard let cleaned = LaunchEnvironment.withoutSession(ProcessInfo.processInfo.environment),
+              let executable = Bundle.main.executablePath else { return }
+        let environment = cleaned.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        execve(executable, CommandLine.unsafeArgv, environment)
+        // Only reached when execve failed: carry on, the app at least shows why terminals stay empty.
+        environment.forEach { free($0) }
     }
 }
 
@@ -974,6 +988,8 @@ final class AutomationServer {
         let window = delegate?.window
         return [
             "connected": model.connection == .connected,
+            "serviceRefusal": model.serviceRefusal ?? "",
+            "launchedWithSessionID": ProcessInfo.processInfo.environment["SPLASHDOWN_SESSION_ID"] != nil,
             "agents": model.agents.definitions.map { ["id": $0.id, "name": $0.name, "command": $0.command, "builtIn": $0.builtIn, "resume": $0.resume] as [String: Any] },
             "agentMenu": { () -> [String] in
                 guard let menu = delegate?.agentMenu else { return [] }
