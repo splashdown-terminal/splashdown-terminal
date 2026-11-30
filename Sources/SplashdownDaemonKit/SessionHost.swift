@@ -2435,5 +2435,5 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
 }
 
 public enum SplashdownVersion {
-    public static let current = "1.0.0"
+    public static let current = "0.1.0"
 }
