@@ -211,6 +211,8 @@ jobs:
           app=dist/Splashdown.app
           codesign --verify --deep --strict "$app"
           eval "$(grep '^REQUIREMENT=' install.sh)"
+          eval "$(grep '^IDENTIFIER=' install.sh)"
+          codesign --verify -R="identifier \"$IDENTIFIER\" and $REQUIREMENT" "$app"
           for item in "$app" "dist/Splashdown-$VERSION.dmg"; do
             # Signed as install.sh and the app's updater demand, and with Apple's notarisation ticket attached.
             codesign --verify -R="$REQUIREMENT" "$item"

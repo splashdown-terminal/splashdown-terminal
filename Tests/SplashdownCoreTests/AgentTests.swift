@@ -62,7 +62,8 @@ func hook(_ json: String) -> HookEvent {
         var agent = AgentDefinition(id: "x", name: "X", command: "x")
         agent.resume = "x --resume {id}"
         #expect(agent.resumeCommand(sessionID: "a b") == "x --resume 'a b'")
-        #expect(agent.resumeCommand(sessionID: #"\'; cmd #"#, fish: true) == #"x --resume '\\\'; cmd #'"#)
+        #expect(agent.resumeCommand(sessionID: #"\'; cmd #"#, shell: .fish) == #"x --resume '\\\'; cmd #'"#)
+        #expect(agent.resumeCommand(sessionID: "a b", shell: .other) == "x" && agent.resumeCommand(sessionID: "a-1", shell: .other) == "x --resume a-1")
         #expect(agent.resumeCommand(sessionID: "--yolo") == "x" && agent.resumeCommand(sessionID: "a\rb") == "x")
     }
 

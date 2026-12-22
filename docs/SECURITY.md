@@ -40,7 +40,7 @@ a change asks again. The git buttons have the same check, which then includes su
 
 - What Splashdown runs by itself never runs the repository's hooks and does not go into submodules, so changes
   inside a submodule's files do not count as "not committed". Fetching runs no hooks either.
-- Git writes nothing in a repository whose `.git` folder has links that lead out of it, other than to another git folder.
+- Git writes nothing in a repository whose `.git` folder has links that lead out of it, other than for the hooks.
 - Commit, Pull, Push and Merge do run hooks, as the same command typed in a terminal does.
 - An approval is for the setting, not for what is in the script it names.
 - A bare repository among the files of another one is not used.

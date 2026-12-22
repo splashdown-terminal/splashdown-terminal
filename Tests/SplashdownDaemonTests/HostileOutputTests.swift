@@ -56,6 +56,17 @@ import Testing
         await h.wait("cwd under the old name") { h.runtime(id)?.cwd == "/usr/lib" }
     }
 
+    /// A shell that reports nothing is looked up, also after something printed a report.
+    @Test func aPrintedFolderDoesNotStopTheSessionFromBeingFollowed() async throws {
+        let h = try Harness()
+        defer { h.cleanup() }
+        let id = await h.open(SessionSpec(contextID: h.contextID, kind: .service, name: "plain", command: "/bin/sh"))
+        h.type(id, "printf '\\033]7;file://elsewhere/usr/lib\\007'; echo printed-$((1+1))\r")
+        #expect(await h.screenContains(id, "printed-2"))
+        h.type(id, "cd /usr/share\r")
+        await h.wait("followed") { h.runtime(id)?.cwd == "/usr/share" }
+    }
+
     @Test func aLinkToAFileThatOpensSomethingElseIsRefused() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("bf-links-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

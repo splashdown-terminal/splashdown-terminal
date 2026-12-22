@@ -1,4 +1,5 @@
 import AppKit
+import SwiftTerm
 import SplashdownCore
 @testable import SplashdownUI
 
@@ -7,6 +8,25 @@ enum AppProbe {
     static func automationPath(_ env: [String: String], debug: Bool) -> String? { AutomationGate.path(env, debugBuild: debug) }
     static func dropped(_ paths: [String], shell: String) -> String? { TerminalController.droppedText(paths, shell: shell) }
     static func sanitizedPaste(_ text: String) -> String { TerminalController.sanitizedPaste(text) }
+
+    /// What a terminal answers to `text`, shown as old output or as new.
+    @MainActor static func answers(to text: String, old: Bool) async -> Int {
+        final class Listener: NSObject, TerminalViewDelegate {
+            var count = 0
+            func send(source: TerminalView, data: ArraySlice<UInt8>) { count += 1 }
+            func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {}
+            func setTerminalTitle(source: TerminalView, title: String) {}
+            func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+            func scrolled(source: TerminalView, position: Double) {}
+            func clipboardCopy(source: TerminalView, content: Data) {}
+            func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+        }
+        let view = SplashdownTerminalView(frame: CGRect(x: 0, y: 0, width: 400, height: 200)), listener = Listener()
+        view.terminalDelegate = listener
+        view.show(Array(text.utf8), old: old)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        return listener.count
+    }
 
     /// A line of an answer in the compact view: its words as shown, and where its links go.
     static func answerLine(_ markdown: String) -> (text: String, links: [String]) {

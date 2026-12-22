@@ -527,6 +527,11 @@ import SplashdownDaemonKit
 
 /// Text Splashdown pastes for you loses the control characters a program would act on.
 @Suite struct PasteTextTests {
+    @Test func questionsInOldOutputAreNotAnswered() async {
+        #expect(await AppProbe.answers(to: "\u{1b}[c", old: false) == 1)
+        #expect(await AppProbe.answers(to: "\u{1b}[c", old: true) == 0)
+    }
+
     @Test func aDroppedFilesNameIsTypedAsAWordAndNeverAsKeys() {
         #expect(AppProbe.dropped(["/a/b c.png", "/d"], shell: "/bin/zsh") == "'/a/b c.png' /d ")
         #expect(AppProbe.dropped(["/a/\u{15}touch x\r#.png"], shell: "/bin/zsh") == nil)

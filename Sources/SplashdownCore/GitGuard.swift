@@ -96,10 +96,10 @@ public enum GitGuard {
     }
 
     /// Whether what git writes in its folder stays there. It writes through symbolic links, and what it
-    /// writes holds text the repository chose (addresses, names of branches), so a link may only lead to
-    /// another git folder, as those of git-new-workdir and repo do.
+    /// writes holds text the repository chose (addresses, names), so a link may only lead to another place
+    /// in the same git folder. The hooks may be anywhere: git only reads those.
     static func writesStayInside(_ root: String) -> Bool {
-        guard let (gitDir, common) = Repos.gitDirs(of: root) else { return false }
+        guard let (gitDir, common) = Repos.gitDirs(of: root), let own = real(gitDir), let shared = real(common) else { return false }
         let fm = FileManager.default
         func inside(_ path: String) -> Bool {
             var info = stat()
@@ -109,14 +109,21 @@ public enum GitGuard {
                 let named = (try? fm.destinationOfSymbolicLink(atPath: path)) ?? ""
                 return (path as NSString).lastPathComponent == "HEAD" && named.hasPrefix("refs/heads/") && !named.contains("..")
             }
-            let parts = target.split(separator: "/")
-            guard let folder = parts.lastIndex(where: { $0.hasSuffix(".git") }) else { return false }
-            // A link to the hooks is only read, one into them would make a program.
-            return folder < parts.count - 1 && (parts[folder + 1] != "hooks" || (path as NSString).lastPathComponent == "hooks")
+            return target.hasPrefix(own + "/") || target.hasPrefix(shared + "/")
         }
-        for folder in Set([gitDir, common]) {
-            guard let names = try? fm.contentsOfDirectory(atPath: folder), names.allSatisfy({ inside(folder + "/" + $0) }),
-                  let logs = Repos.names(under: folder + "/logs", limit: 100_000), logs.allSatisfy({ inside(folder + "/logs/" + $0) }) else { return false }
+        for folder in Set([own, shared]) {
+            guard let top = try? fm.contentsOfDirectory(atPath: folder) else { return false }
+            for name in top where name != "hooks" {
+                let path = folder + "/" + name
+                guard inside(path) else { return false }
+                // The objects of other repositories and of large files are many, and never written by name.
+                if ["modules", "worktrees", "lfs", "annex"].contains(name) { continue }
+                if name == "objects" {
+                    guard let folders = try? fm.contentsOfDirectory(atPath: path), folders.allSatisfy({ inside(path + "/" + $0) }) else { return false }
+                    continue
+                }
+                guard let below = Repos.names(under: path, limit: 300_000), below.allSatisfy({ inside(path + "/" + $0) }) else { return false }
+            }
         }
         return true
     }
@@ -210,7 +217,8 @@ public enum GitGuard {
         return stamp
     }
 
-    static func real(_ path: String) -> String? {
+    /// A path with every link followed; nil when there is nothing there.
+    public static func real(_ path: String) -> String? {
         guard let resolved = realpath(path, nil) else { return nil }
         defer { free(resolved) }
         return String(cString: resolved)
@@ -241,7 +249,7 @@ public enum GitGuard {
             "core": """
             repositoryformatversion filemode bare logallrefupdates ignorecase precomposeunicode symlinks autocrlf eol safecrlf quotepath \
             compression loosecompression bigfilethreshold untrackedcache preloadindex sparsecheckout sparsecheckoutcone checkstat trustctime \
-            hidedotfiles longpaths protecthfs protectntfs abbrev commentchar commentstring whitespace excludesfile attributesfile hookspath \
+            hidedotfiles longpaths abbrev commentchar commentstring whitespace excludesfile attributesfile hookspath \
             fscache multipackindex commitgraph sharedrepository checkroundtripencoding warnambiguousrefs createobject fsync fsyncmethod \
             packedgitlimit packedgitwindowsize deltabasecachelimit maxtreedepth unsetenvvars restrictinheritedhandles
             """,
@@ -325,6 +333,8 @@ public enum GitGuard {
         if key == "credential.helper" { return ["", "osxkeychain"].contains(text) }
         if let exact = lfsFilter[key] { return exact.contains(text) }
         // Newer versions of git take an address there: the branches would be kept somewhere else.
+        // Without these a commit can hold a folder the disk takes for ".git".
+        if key == "core.protecthfs" || key == "core.protectntfs" { return ["", "true", "yes", "on", "1"].contains(text.lowercased()) }
         if key == "extensions.refstorage" { return ["files", "reftable"].contains(text.lowercased()) }
         if dot == last {
             if key == "remote.pushdefault" { return plainAddress(text) }

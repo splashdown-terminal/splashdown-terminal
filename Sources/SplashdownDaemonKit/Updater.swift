@@ -15,6 +15,8 @@ public enum Updater {
         static var gh: String? {
             ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"].first { FileManager.default.isExecutableFile(atPath: $0) }
         }
+        /// From the network nothing but https, also after a redirect (a test's own feed names files).
+        static let download = [curl, "-q", "-fsSL", "--proto", "=https,file", "--proto-redir", "=https"]
         /// Always given "-q" first: ~/.curlrc has no say in what is fetched and where it goes.
         static let curl = "/usr/bin/curl"
         static let hdiutil = "/usr/bin/hdiutil"
@@ -159,7 +161,7 @@ public enum Updater {
         if viaGitHubCLI {
             try sh([Tool.gh ?? "/opt/homebrew/bin/gh", "release", "download", release.tag, "-R", repository, "-p", release.diskImageName, "-O", image.path], in: nil, env: env)
         } else {
-            try sh([Tool.curl, "-q", "-fsSL", "-o", image.path, release.diskImageURL], in: nil, env: env)
+            try sh(Tool.download + ["-o", image.path, release.diskImageURL], in: nil, env: env)
         }
         let published: String?
         if viaGitHubCLI {
@@ -183,6 +185,10 @@ public enum Updater {
         do {
             defer { _ = try? sh([Tool.hdiutil, "detach", mount.path, "-force"], in: nil, env: env) }
             guard let name = try fm.contentsOfDirectory(atPath: mount.path).first(where: { $0.hasSuffix(".app") }) else {
+                throw Failure("the download holds no app")
+            }
+            // A link would be checked where it points and installed as a link.
+            guard isFolder(mount.appendingPathComponent(name)) else {
                 throw Failure("the download holds no app")
             }
             try sh([Tool.ditto, mount.appendingPathComponent(name).path, staged.path], in: nil, env: env)
@@ -229,6 +235,11 @@ public enum Updater {
     certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "27S8VA45ZG"
     """
 
+    /// A folder itself, not a link to one.
+    static func isFolder(_ url: URL) -> Bool {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType == .typeDirectory
+    }
+
     /// Whether the whole app is validly signed and its signature meets the requirement.
     static func isSigned(_ app: URL, as requirement: String, env: [String: String]) -> Bool {
         (try? sh([Tool.codesign, "--verify", "--deep", "--strict", "-R=\(requirement)", app.path], in: nil, env: env)) != nil
@@ -252,7 +263,7 @@ public enum Updater {
     /// Contents of a local file or a web address.
     static func fetch(_ address: String, env: [String: String]) throws -> Data {
         if address.hasPrefix("/") { return try Data(contentsOf: URL(fileURLWithPath: address)) }
-        return Data(try sh([Tool.curl, "-q", "-fsSL", "-H", "Accept: application/vnd.github+json", address], in: nil, env: env).utf8)
+        return Data(try sh(Tool.download + ["-H", "Accept: application/vnd.github+json", address], in: nil, env: env).utf8)
     }
 
     /// Runs a program (an absolute path, or a name found on PATH) and returns what it printed

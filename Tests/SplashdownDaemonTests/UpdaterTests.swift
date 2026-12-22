@@ -76,6 +76,13 @@ import Testing
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path + "/Applications") == ["Splashdown.app"])
     }
 
+    @Test func theReleaseIsCheckedForWhatIsAskedOfIt() throws {
+        let release = try String(contentsOf: Self.root.appendingPathComponent(".github/workflows/release.yml"), encoding: .utf8)
+        #expect(release.contains(#"-R="identifier \"$IDENTIFIER\" and $REQUIREMENT" "$app""#))
+        let run = Self.run(["/bin/bash", "-c", "eval \"$(grep '^IDENTIFIER=' install.sh)\"; printf %s \"$IDENTIFIER\""])
+        #expect(run.output == "io.github.splashdown-terminal.splashdown")
+    }
+
     @Test func theRequirementIsOneCodesignReadsAndTheInstallerAsksTheSame() throws {
         #expect(Self.run(["/usr/bin/csreq", "-r=" + Updater.releaseRequirement, "-t"]).status == 0)
         let script = try String(contentsOf: Self.root.appendingPathComponent("install.sh"), encoding: .utf8)
@@ -126,6 +133,7 @@ import Testing
         func place(_ app: URL) -> (status: Int32, output: String) {
             Self.run(["/bin/bash", "-c", "source ./install.sh; REQUIREMENT='!anchor apple'; place_app '\(app.path)' '\(apps.path)'"])
         }
+        #expect(!Updater.isFolder(link) && Updater.isFolder(installed)) // the updater asks the same
         #expect(place(link).status != 0)
         #expect(Self.version(installed) == "2.0.0")
         let older = place(old)

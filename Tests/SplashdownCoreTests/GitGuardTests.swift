@@ -299,7 +299,7 @@ import Testing
     }
 
     /// Git writes through links, and what it writes holds text the repository chose.
-    @Test(arguments: ["FETCH_HEAD", "logs/refs/remotes/origin/main", "logs/refs/remotes/origin", "COMMIT_EDITMSG", "logs/HEAD", "new"])
+    @Test(arguments: ["FETCH_HEAD", "logs/refs/remotes/origin/main", "logs/refs/remotes/origin", "COMMIT_EDITMSG", "logs/HEAD", "refs/remotes/origin", "new"])
     func nothingIsWrittenThroughALinkOutOfTheRepository(_ name: String) throws {
         let place = try Place()
         defer { place.cleanup() }
@@ -328,18 +328,56 @@ import Testing
         }
     }
 
-    @Test func aFolderThatSharesAnothersGitFolderStillWorks() throws {
+    /// Another repository's git folder holds files that are run and obeyed, too.
+    @Test(arguments: [".git/config", ".git/modules/sub/hooks/pre-push"])
+    func nothingIsWrittenInAnotherRepositorysGitFolder(_ name: String) throws {
         let place = try Place()
         defer { place.cleanup() }
-        // As git-new-workdir makes them.
-        let second = place.dir.path + "/second"
-        try FileManager.default.createDirectory(atPath: second + "/.git/logs", withIntermediateDirectories: true)
-        for name in ["config", "refs", "logs/refs", "objects", "info", "hooks", "packed-refs"] {
-            try FileManager.default.createSymbolicLink(atPath: second + "/.git/" + name, withDestinationPath: place.repo + "/.git/" + name)
-        }
-        try FileManager.default.copyItem(atPath: place.repo + "/.git/HEAD", toPath: second + "/.git/HEAD")
-        try? FileManager.default.removeItem(atPath: second + "/.git/packed-refs")
-        #expect(GitGuard.writesStayInside(second) && Repos.fetch(second))
+        let target = place.dir.path + "/victim/" + name, log = place.repo + "/.git/logs/refs/remotes/origin/HEAD"
+        try FileManager.default.createDirectory(atPath: (target as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try "mine\n".write(toFile: target, atomically: true, encoding: .utf8)
+        try? FileManager.default.removeItem(atPath: log)
+        try FileManager.default.createSymbolicLink(atPath: log, withDestinationPath: target)
+        #expect(!GitGuard.writesStayInside(place.repo))
+        place.look()
+        place.press()
+        #expect(try String(contentsOfFile: target, encoding: .utf8) == "mine\n")
+    }
+
+    /// An old way to keep the hooks among the files.
+    @Test func hooksMayBeALinkIntoTheFiles() throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        let folder = place.repo + "/scripts/hooks"
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        try place.program(folder + "/pre-commit", "echo hook >> '\(place.mark)'")
+        try? FileManager.default.removeItem(atPath: place.repo + "/.git/hooks")
+        try FileManager.default.createSymbolicLink(atPath: place.repo + "/.git/hooks", withDestinationPath: "../scripts/hooks")
+        #expect(GitGuard.writesStayInside(place.repo) && Repos.fetch(place.repo))
+        #expect(!place.ran)
+        _ = try Repos.commitAndPush(root: place.repo, resolver: nil, message: { _ in "Hooks" })
+        #expect(place.ran)
+    }
+
+    @Test func aBranchWithAPlusIsPushedAsItself() throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        let before = Repos.git(["rev-parse", "main"], in: place.remote).out
+        Repos.git(["checkout", "-qb", "+main"], in: place.repo)
+        place.write("two\n", "a.txt")
+        _ = try Repos.commitAndPush(root: place.repo, resolver: nil, message: { _ in "Two" })
+        #expect(Repos.git(["rev-parse", "refs/heads/main"], in: place.remote).out == before)
+        #expect(Repos.git(["rev-parse", "refs/heads/+main"], in: place.remote).code == 0)
+    }
+
+    @Test func anOlderGitIsNotSentIntoSubmodules() throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        #expect(Repos.mayLookAhead(place.repo, version: "2.39.5"))
+        Repos.git(["update-index", "--add", "--cacheinfo", "160000,\(String(repeating: "1", count: 40)),sub"], in: place.repo)
+        Repos.git(["commit", "-qm", "Sub"], in: place.repo)
+        #expect(!Repos.mayLookAhead(place.repo, version: "2.39.5") && Repos.mayLookAhead(place.repo, version: "2.45.0"))
+        #expect(!GitGuard.harmless("core.protecthfs", "false", root: "/") && GitGuard.harmless("core.protecthfs", "true", root: "/"))
     }
 
     @Test func aNameIsNeverReadAsAnOption() throws {

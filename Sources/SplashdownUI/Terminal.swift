@@ -1,4 +1,5 @@
 import AppKit
+import os
 import SplashdownCore
 import SwiftTerm
 import SwiftUI
@@ -93,6 +94,20 @@ final class SplashdownTerminalView: TerminalView {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
         }
+    }
+
+    /// False while old output is shown: whoever asked the questions in it is not waiting for an answer,
+    /// which would arrive as typed text. `ReplaySanitizer` takes out the ones it knows.
+    nonisolated let answers = OSAllocatedUnfairLock(initialState: true)
+
+    nonisolated override func send(source: Terminal, data: ArraySlice<UInt8>) {
+        if answers.withLock({ $0 }) { super.send(source: source, data: data) }
+    }
+
+    func show(_ bytes: [UInt8], old: Bool) {
+        answers.withLock { $0 = !old }
+        feed(byteArray: bytes[...])
+        answers.withLock { $0 = true }
     }
 
     var dropShell: () -> String = { "/bin/zsh" }
@@ -203,7 +218,7 @@ final class TerminalController: NSObject, TerminalViewDelegate {
             view.resetToInitialState()
             view.clearScrollback()
         }
-        view.feed(byteArray: [UInt8](data)[...])
+        view.show([UInt8](data), old: replay)
         receivedOutput = true
         if replay {
             lastSent = nil

@@ -213,9 +213,16 @@ public enum Repos {
         guard let common = gitDirs(of: root)?.commonDir else { return [:] }
         var found: [String: [Int64]] = [:]
         let hooks = names(under: common + "/hooks", limit: 10_000) ?? []
-        for name in hooks.map({ "hooks/" + $0 }) + ["info/attributes"] {
+        var files = hooks.map { common + "/hooks/" + $0 } + [common + "/info/attributes"]
+        // The hooks can be among the repository's own files (husky and the like).
+        let named = run(["rev-parse", "--git-path", "hooks"], in: root)
+        if named.code == 0, !named.out.isEmpty {
+            let folder = named.out.hasPrefix("/") ? named.out : root + "/" + named.out
+            files += (names(under: folder, limit: 10_000) ?? []).map { folder + "/" + $0 }
+        }
+        for name in files {
             var info = stat()
-            guard stat(common + "/" + name, &info) == 0, info.st_mode & S_IFMT != S_IFDIR else { continue }
+            guard stat(name, &info) == 0, info.st_mode & S_IFMT != S_IFDIR else { continue }
             found[name] = [Int64(info.st_ino), Int64(info.st_size), Int64(info.st_mode), Int64(info.st_ctimespec.tv_sec), Int64(info.st_ctimespec.tv_nsec)]
         }
         return found
@@ -329,7 +336,7 @@ public enum Repos {
             // Never pushed: every commit no remote has yet counts.
             status.ahead = Int(look(["rev-list", "--count", "HEAD", "--not", "--remotes"], in: root).out) ?? 0
         }
-        if status.behind > 0, status.conflicted == 0, status.operation == nil {
+        if status.behind > 0, status.conflicted == 0, status.operation == nil, mayLookAhead(root) {
             status.upstreamConflicts = look(["merge-tree", "--write-tree", "--name-only", "HEAD", "@{u}"], in: root).code == 1
         }
         status.mainBranch = facts.mainBranch
@@ -338,6 +345,20 @@ public enum Repos {
         }
         return status
     }
+
+    /// Whether merging can be tried without git fetching something for a submodule by that submodule's
+    /// settings. Git is told not to, but only understands since 2.45.
+    static func mayLookAhead(_ root: String, version: String? = nil) -> Bool {
+        if (version ?? gitVersion).compare("2.45", options: .numeric) != .orderedAscending { return true }
+        let tree = look(["ls-tree", "-r", "HEAD"], in: root)
+        return tree.code == 0 && !tree.out.split(separator: "\n").contains { $0.hasPrefix("160000 ") }
+    }
+
+    /// "2.54.0", asked once.
+    private static let gitVersion: String = {
+        let words = run(["version"], in: "/", pinned: false).out.split(separator: " ")
+        return words.count > 2 ? String(words[2]) : "0"
+    }()
 
     /// Commits on HEAD that neither the local `main` nor any remote's `main` has. A missing branch
     /// is simply not counted against.
@@ -731,7 +752,7 @@ public enum Repos {
         } else {
             let remotes = remotes(of: root)
             let remote = remotes.contains("origin") ? "origin" : (remotes.first ?? "origin")
-            _ = try must(["push", "-u", "--end-of-options", remote, branch], in: root, "could not push \(name)")
+            _ = try must(["push", "-u", "--end-of-options", remote, "refs/heads/\(branch):refs/heads/\(branch)"], in: root, "could not push \(name)")
         }
         did.append("pushed")
         return finish("\(name): " + did.joined(separator: ", "))
@@ -953,20 +974,20 @@ public enum ClaudeCLI {
         let signIn = signInSettings(environment)
         defer { if let signIn { try? FileManager.default.removeItem(at: signIn) } }
         let extra = knowsRestricted(environment) ? ["--restricted"] + (signIn.map { ["--settings", $0.path] } ?? []) : []
-        let before = unmarked.map { FileManager.default.contents(atPath: root + "/" + $0) }
+        let before = unmarked.map { PlainFile.data(root + "/" + $0, limit: 500_000_000) }
         let history = Repos.look(["log", "--merge", "--left-right", "--no-ext-diff", "--no-textconv", "-p", "-n", "40"], in: root).out
         switch run(Repos.resolvePrompt(status, files: files, unmarked: unmarked), input: String(history.prefix(100_000)), in: root,
                    arguments: resolverArguments(root: root) + extra, timeout: 900, environment: environment) {
         case .success(let answer):
             guard Repos.programFiles(root) == guarded else {
-                throw Repos.Failure("the hooks of \(status.name) changed while Claude resolved the conflicts: look through .git/hooks before you go on")
+                throw Repos.Failure("the hooks of \(status.name) changed while Claude resolved the conflicts: look through them before you go on")
             }
             // Without markers nothing shows whether such a file was dealt with, so Claude has to say.
             let lines = Set(answer.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) })
             for (path, old) in zip(unmarked, before) {
                 if lines.contains("DELETE " + path) {
                     _ = try Repos.must(["--literal-pathspecs", "rm", "--quiet", "--force", "--", path], in: root, "could not delete \(path)")
-                } else if !lines.contains("KEEP " + path), FileManager.default.contents(atPath: root + "/" + path) == old,
+                } else if !lines.contains("KEEP " + path), PlainFile.data(root + "/" + path, limit: 500_000_000) == old,
                           Repos.conflictedFiles(root).contains(path) {
                     throw Repos.Failure("conflicts remain in \(status.name): keep or delete \((path as NSString).lastPathComponent) by hand")
                 }

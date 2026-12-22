@@ -146,12 +146,14 @@ public struct AgentDefinition: Codable, Equatable, Identifiable, Sendable {
         return command
     }
 
-    /// `fish`: the shell that reads the command is fish, which quotes in its own way.
-    public func resumeCommand(sessionID: String?, fish: Bool = false) -> String {
+    /// `shell`: what reads the command. fish quotes in its own way; one whose quoting is not known here
+    /// gets an id only when that needs none.
+    public func resumeCommand(sessionID: String?, shell: ShellKind = .zsh) -> String {
         // An id can come off the screen: one that would be read as an option, or as keys, is none.
         if let sessionID, !sessionID.isEmpty, resume.contains("{id}"), !sessionID.hasPrefix("-"),
+           shell != .other || sessionID.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0)) }),
            !sessionID.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) {
-            return resume.replacingOccurrences(of: "{id}", with: fish ? ShellQuote.fishQuote(sessionID) : ShellQuote.quote(sessionID))
+            return resume.replacingOccurrences(of: "{id}", with: shell == .fish ? ShellQuote.fishQuote(sessionID) : ShellQuote.quote(sessionID))
         }
         if !resume.isEmpty, !resume.contains("{id}") { return resume }
         return resumeLatest.isEmpty ? command : resumeLatest

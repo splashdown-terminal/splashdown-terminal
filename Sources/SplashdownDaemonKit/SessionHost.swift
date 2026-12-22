@@ -747,7 +747,7 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
         guard resume, let id = spec.agentSessionID, !id.isEmpty else {
             return resume && definition.resume.isEmpty == false && !definition.resume.contains("{id}") ? definition.resume : definition.launchCommand(sessionID: nil)
         }
-        return definition.resumeCommand(sessionID: id, fish: ShellKind(path: shellPath()) == .fish)
+        return definition.resumeCommand(sessionID: id, shell: ShellKind(path: shellPath()))
     }
 
     /// Whether Gemini CLI has a saved conversation with this id (`~/.gemini/tmp/<project>/chats/session-<time>-<first 8 of the id>…`).
@@ -1310,8 +1310,12 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
                 }
             case .cwd(let value):
                 let shell = splashdown_pty_foreground_pgrp(session.master)
-                guard let value, let path = SessionHost.folder(reported: value, real: shell > 0 ? ProcInfo.workingDirectory(shell) : nil) else { continue }
-                session.sawOSC7 = true
+                let real = shell > 0 ? ProcInfo.workingDirectory(shell) : nil
+                // A program that has just ended has no folder, and its last words prove nothing.
+                guard let value, real != nil || shell > 0 && kill(shell, 0) != 0 && errno == EPERM,
+                      let path = SessionHost.folder(reported: value, real: real) else { continue }
+                // Only a report that was right shows that the shell sends them, so that the folder need not be looked up.
+                if real == nil || GitGuard.real(path) == GitGuard.real(SessionHost.reportedPath(value)?.path ?? "") { session.sawOSC7 = true }
                 setCwd(id, path)
             case .bell:
                 if !isFocused(id) {
@@ -1344,23 +1348,23 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
     /// how the real folder is written (through which links). Nor does the Mac's own name count, which
     /// changes with the network while a shell goes on using the one it started with.
     static func folder(reported value: String, real: String?) -> String? {
-        var path: String?, host = ""
-        if value.hasPrefix("file://") {
-            let rest = value.dropFirst(7)
-            if let slash = rest.firstIndex(of: "/") {
-                host = String(rest[..<slash])
-                path = String(rest[slash...]).removingPercentEncoding
-            }
-        } else if value.hasPrefix("/") {
-            path = value
-        }
+        let report = reportedPath(value), path = report?.path
         if let real {
             guard let path, let there = realpath(path, nil), let here = realpath(real, nil) else { return real }
             defer { free(there); free(here) }
             return strcmp(there, here) == 0 ? path : real
         }
         // The program's folder cannot be read (another user's, as after sudo): the name is all there is.
-        return !host.isEmpty && TerminalLinks.isThisMac(host) ? path : nil
+        return report.map { !$0.host.isEmpty && TerminalLinks.isThisMac($0.host) } == true ? path : nil
+    }
+
+    /// The path in an OSC 7 report, and the name of the computer when it has one.
+    static func reportedPath(_ value: String) -> (host: String, path: String)? {
+        if value.hasPrefix("/") { return ("", value) }
+        guard value.hasPrefix("file://") else { return nil }
+        let rest = value.dropFirst(7)
+        guard let slash = rest.firstIndex(of: "/"), let path = String(rest[slash...]).removingPercentEncoding else { return nil }
+        return (String(rest[..<slash]), path)
     }
 
     func setCwd(_ id: ID, _ path: String) {

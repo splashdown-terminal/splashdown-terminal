@@ -500,6 +500,12 @@ private struct Sandbox {
         #expect(Repos.programFiles(repo) != before)
         box.write("x\n", "a.txt", in: repo)
         #expect(try Repos.commitAndPush(root: repo, resolver: nil, message: { _ in "One" }, push: false) == "work: committed 1 file")
+        // Hooks kept among the files (husky) are watched as well.
+        try FileManager.default.createDirectory(atPath: repo + "/.husky", withIntermediateDirectories: true)
+        Repos.git(["config", "core.hooksPath", ".husky"], in: repo)
+        let quiet = Repos.programFiles(repo)
+        box.write("#!/bin/sh\n", ".husky/pre-commit", in: repo)
+        #expect(Repos.programFiles(repo) != quiet)
     }
 
     @Test func recognisesFilesThatHoldSecrets() {

@@ -59,15 +59,15 @@ main() {
   if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
     gh release download -R "$REPO" -p 'Splashdown-*.dmg' -p 'Splashdown-*.dmg.sha256' -D "$TMP"
   else
-    RELEASE="$(curl -q -fsSL --proto '=https' "https://api.github.com/repos/$REPO/releases/latest")" \
+    RELEASE="$(curl -q -fsSL --proto '=https' --proto-redir '=https' "https://api.github.com/repos/$REPO/releases/latest")" \
       || fail "No release found. Is the repository public yet?"
     URL="$(printf '%s\n' "$RELEASE" | sed -n 's/.*"browser_download_url": "\(.*\.dmg\)".*/\1/p' | head -1)"
     [ -n "$URL" ] || fail "No release found. Is the repository public yet?"
     SUM_URL="$(printf '%s\n' "$RELEASE" | sed -n 's/.*"browser_download_url": "\(.*\.dmg\.sha256\)".*/\1/p' | head -1)"
     [ -n "$SUM_URL" ] || fail "The release has no checksum file; not installing an unverified download."
     NAME="${URL##*/}"
-    curl -q -fL --proto '=https' --progress-bar -o "$TMP/$NAME" "$URL"
-    curl -q -fsSL --proto '=https' -o "$TMP/$NAME.sha256" "$SUM_URL"
+    curl -q -fL --proto '=https' --proto-redir '=https' --progress-bar -o "$TMP/$NAME" "$URL"
+    curl -q -fsSL --proto '=https' --proto-redir '=https' -o "$TMP/$NAME.sha256" "$SUM_URL"
   fi
 
   DMG="$(ls "$TMP"/*.dmg 2>/dev/null | head -1)"
