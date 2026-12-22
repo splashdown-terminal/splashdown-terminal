@@ -267,6 +267,28 @@ private struct Sandbox {
         #expect(!Repos.resolvePrompt(status, files: ["a.txt"]).contains("DELETE"))
     }
 
+    /// A stand-in for Claude Code: `help` is what it says it can do, `body` what it does when asked.
+    fileprivate static func claude(_ box: Sandbox, help: String = "--restricted", _ body: String) throws -> [String: String] {
+        let program = box.dir.path + "/claude"
+        try "#!/bin/sh\nif [ \"$1\" = --help ]; then echo '\(help)'; exit 0; fi\n\(body)\n".write(toFile: program, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program)
+        return ["SPLASHDOWN_CLAUDE": program, "HOME": box.dir.path, "PATH": "/usr/bin:/bin"]
+    }
+
+    /// Reading a pipe nobody writes to never ends, and the repository would stay busy.
+    @Test(.timeLimit(.minutes(1))) func aPipeAmongTheConflictsHoldsNothingUp() throws {
+        let box = Sandbox()
+        defer { box.cleanup() }
+        let repo = try conflicting(box)
+        Repos.git(["fetch"], in: repo)
+        Repos.git(["merge", "origin/main"], in: repo)
+        let status = try #require(Repos.status(of: repo))
+        try? FileManager.default.removeItem(atPath: repo + "/gone.txt")
+        try #require(mkfifo(repo + "/gone.txt", 0o600) == 0)
+        let environment = try Self.claude(box, "cat >/dev/null; echo done")
+        #expect(throws: Repos.Failure.self) { try ClaudeCLI.resolveConflicts(status, environment: environment) }
+    }
+
     @Test func eachGitButtonDoesItsOwnPart() throws {
         let box = Sandbox()
         defer { box.cleanup() }

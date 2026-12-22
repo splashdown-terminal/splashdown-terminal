@@ -50,6 +50,7 @@ import Testing
         await h.wait("cwd") { h.runtime(id)?.cwd == "/usr/share" }
         h.type(id, "printf '\\e]7;file:///usr/lib\\a'; echo printed-$((1+1)); sleep 1\r")
         #expect(await h.screenContains(id, "printed-2"))
+        try await Task.sleep(nanoseconds: 500_000_000) // the folder reaches the app a moment after the text
         #expect(h.runtime(id)?.cwd == "/usr/share")
         // A shell keeps the name the Mac had when it started.
         h.type(id, "HOST=name-on-another-network; cd /usr/lib\r")
@@ -65,6 +66,19 @@ import Testing
         #expect(await h.screenContains(id, "printed-2"))
         h.type(id, "cd /usr/share\r")
         await h.wait("followed") { h.runtime(id)?.cwd == "/usr/share" }
+    }
+
+    /// The first program of a pipeline names its group, and may be gone while the rest still print.
+    @Test func aReportFromAProgramWhoseLeaderHasEndedIsNotBelieved() async throws {
+        let h = try Harness()
+        defer { h.cleanup() }
+        let id = await h.shell()
+        h.type(id, "cd /usr/share\r")
+        await h.wait("cwd") { h.runtime(id)?.cwd == "/usr/share" }
+        h.type(id, "/bin/sleep 0.2 | /bin/sh -c \"sleep 1; printf '\\033]7;file://localhost/usr/lib\\007'; echo printed-\\$((1+1)); sleep 2\"\r")
+        #expect(await h.screenContains(id, "printed-2"))
+        try await Task.sleep(nanoseconds: 500_000_000) // the folder reaches the app a moment after the text
+        #expect(h.runtime(id)?.cwd == "/usr/share")
     }
 
     @Test func aLinkToAFileThatOpensSomethingElseIsRefused() throws {

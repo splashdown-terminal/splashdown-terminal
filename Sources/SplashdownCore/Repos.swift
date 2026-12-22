@@ -963,8 +963,8 @@ public enum ClaudeCLI {
     }
 
     /// Has Claude resolve the conflicts in a repository. Throws when Claude is missing or gives up.
-    public static func resolveConflicts(_ status: RepoStatus) throws {
-        var environment = ProcessInfo.processInfo.environment
+    public static func resolveConflicts(_ status: RepoStatus, environment: [String: String] = ProcessInfo.processInfo.environment) throws {
+        var environment = environment
         environment["GIT_TERMINAL_PROMPT"] = "0"
         let root = status.root
         let files = Repos.conflictedFiles(root)

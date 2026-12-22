@@ -83,6 +83,15 @@ import Testing
         #expect(run.output == "io.github.splashdown-terminal.splashdown")
     }
 
+    @Test func nothingButHttpsIsDownloaded() throws {
+        // 1 is curl's "unsupported protocol": it is refused before anything is asked of the address.
+        #expect(Self.run(Updater.Tool.download + ["http://127.0.0.1:9/"]).status == 1)
+        #expect(Updater.Tool.download.contains("--proto-redir"))
+        let script = try String(contentsOf: Self.root.appendingPathComponent("install.sh"), encoding: .utf8)
+        let calls = script.split(separator: "\n").filter { $0.contains("curl ") && !$0.hasPrefix("#") }
+        #expect(calls.count == 3 && calls.allSatisfy { $0.contains("--proto '=https' --proto-redir '=https'") })
+    }
+
     @Test func theRequirementIsOneCodesignReadsAndTheInstallerAsksTheSame() throws {
         #expect(Self.run(["/usr/bin/csreq", "-r=" + Updater.releaseRequirement, "-t"]).status == 0)
         let script = try String(contentsOf: Self.root.appendingPathComponent("install.sh"), encoding: .utf8)
