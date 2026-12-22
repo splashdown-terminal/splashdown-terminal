@@ -95,6 +95,9 @@ final class SplashdownTerminalView: TerminalView {
         }
     }
 
+    var dropShell: () -> String = { "/bin/zsh" }
+    var onRefusedDrop: (() -> Void)?
+
     // Dropping files types their paths, quoted for the shell.
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) ? .copy : []
@@ -103,7 +106,11 @@ final class SplashdownTerminalView: TerminalView {
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
               !urls.isEmpty else { return false }
-        send(txt: urls.map { ShellQuote.quote($0.path) }.joined(separator: " ") + " ")
+        guard let text = TerminalController.droppedText(urls.map(\.path), shell: dropShell()) else {
+            onRefusedDrop?()
+            return false
+        }
+        send(txt: text)
         window?.makeFirstResponder(self)
         return true
     }
@@ -141,6 +148,11 @@ final class TerminalController: NSObject, TerminalViewDelegate {
         super.init()
         view.terminalDelegate = self
         view.onLayout = { [weak self] in self?.scheduleSizeReport() }
+        view.dropShell = { [weak self] in
+            let chosen = self?.model?.settings.shell ?? ""
+            return chosen.isEmpty ? ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh" : chosen
+        }
+        view.onRefusedDrop = { [weak self] in self?.model?.show("The file's name has control characters in it, so it was not typed", seconds: 6) }
         view.registerForDraggedTypes([.fileURL])
         applySettings()
     }
@@ -275,6 +287,13 @@ final class TerminalController: NSObject, TerminalViewDelegate {
     /// Text without the control characters a program would act on: C0 controls other than tab and line
     /// breaks, DEL and the C1 range (U+0080–U+009F, which includes the one-character CSI). Without ESC
     /// the text also cannot end a bracketed paste early.
+    /// What dropping files types. Nil when a name holds a control character: typed, it would be a key press.
+    nonisolated static func droppedText(_ paths: [String], shell: String) -> String? {
+        guard !paths.contains(where: { $0.unicodeScalars.contains { $0.properties.generalCategory == .control } }) else { return nil }
+        let quote = ShellKind(path: shell) == .fish ? ShellQuote.fishQuote : ShellQuote.quote
+        return paths.map(quote).joined(separator: " ") + " "
+    }
+
     nonisolated static func sanitizedPaste(_ text: String) -> String {
         var scalars = String.UnicodeScalarView()
         for scalar in text.unicodeScalars {

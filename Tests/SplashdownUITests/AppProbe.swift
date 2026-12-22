@@ -5,6 +5,7 @@ import SplashdownCore
 /// Reaches internal pieces of the app that are plain functions (kept in its own file: `@testable` is per file).
 enum AppProbe {
     static func automationPath(_ env: [String: String], debug: Bool) -> String? { AutomationGate.path(env, debugBuild: debug) }
+    static func dropped(_ paths: [String], shell: String) -> String? { TerminalController.droppedText(paths, shell: shell) }
     static func sanitizedPaste(_ text: String) -> String { TerminalController.sanitizedPaste(text) }
 
     /// A line of an answer in the compact view: its words as shown, and where its links go.

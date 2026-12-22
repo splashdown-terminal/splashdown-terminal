@@ -114,7 +114,7 @@ extension SessionHost {
         let logURL = paths.log(for: id)
         SessionHost.createLogIfMissing(logURL)
         if let old = try? Data(contentsOf: logURL), !old.isEmpty {
-            _ = session.engine.feed(ReplaySanitizer.sanitize([UInt8](old)))
+            replay(old, in: session)
         }
         session.log = try? FileHandle(forUpdating: logURL)
         session.logSize = Int((try? session.log?.seekToEnd()) ?? 0)

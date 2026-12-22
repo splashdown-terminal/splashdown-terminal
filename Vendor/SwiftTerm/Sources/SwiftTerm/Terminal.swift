@@ -5280,27 +5280,10 @@ open class Terminal {
     //   The x's are hexadecimal digits 0-9 and A-F.
     func cmdDECRQCRA (_ pars: CsiParameters, _ collect: cstring)
     {
-        var checksum: UInt32 = 0
+        // Splashdown: always the answer an untrusted program gets. The checksum of one cell is its character,
+        // so a program on another computer could read what was on the screen before it was started.
         let rid = pars.count > 0 ? pars [0] : 1
-        let _ = pars.count > 1 ? pars [1] : 0
-        var result = "0000"
-        if (tdel?.isProcessTrusted(source: self) ?? false) && pars.count > 2 {
-            if let (top, left, bottom, right) = getRectangleFromRequest(pars [2...]) {
-                for row in top...bottom {
-                    let line = buffer.lines [row+buffer.yBase]
-                    for col in left...right {
-                        let cell = line.packedView(at: col)
-                        let text = cell.code == 0 ? " " : cell.getText()
-                        
-                        for scalar in text.unicodeScalars {
-                            checksum += scalar.value
-                        }
-                    }
-                }
-            }
-            result = String(checksum, radix: 16).leftPadding(toLength: 4, withPad: "0")
-        }
-        sendResponse (cc.DCS, "\(rid)!~\(result)", cc.ST)
+        sendResponse (cc.DCS, "\(rid)!~0000", cc.ST)
     }
 
     // Dispatcher for CSI .* z commands

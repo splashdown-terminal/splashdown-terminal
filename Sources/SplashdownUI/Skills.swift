@@ -203,7 +203,8 @@ struct SkillsView: View {
     /// Opens a skill's file in the app the user edits it with; not while a test drives Splashdown.
     static func open(_ file: URL) {
         guard ProcessInfo.processInfo.environment["SPLASHDOWN_AUTOMATION"] == nil else { return }
-        NSWorkspace.shared.open(file)
+        guard let document = SessionBrief.document(at: file.path) else { return }
+        NSWorkspace.shared.open(document)
     }
 
     func reload() {

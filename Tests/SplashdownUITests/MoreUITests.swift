@@ -527,6 +527,13 @@ import SplashdownDaemonKit
 
 /// Text Splashdown pastes for you loses the control characters a program would act on.
 @Suite struct PasteTextTests {
+    @Test func aDroppedFilesNameIsTypedAsAWordAndNeverAsKeys() {
+        #expect(AppProbe.dropped(["/a/b c.png", "/d"], shell: "/bin/zsh") == "'/a/b c.png' /d ")
+        #expect(AppProbe.dropped(["/a/\u{15}touch x\r#.png"], shell: "/bin/zsh") == nil)
+        #expect(AppProbe.dropped(["/ok", "/a\nb"], shell: "/bin/bash") == nil)
+        #expect(AppProbe.dropped([#"/a\'; b"#], shell: "/opt/bin/fish") == #"'/a\\\'; b' "#)
+    }
+
     @Test func controlCharactersAreTakenOut() {
         #expect(AppProbe.sanitizedPaste("a\tb\nc\r\nd") == "a\tb\nc\r\nd")
         #expect(AppProbe.sanitizedPaste("x\u{1b}[201~y") == "x[201~y") // ESC cannot end a bracketed paste early

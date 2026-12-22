@@ -745,7 +745,7 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
         guard resume, let id = spec.agentSessionID, !id.isEmpty else {
             return resume && definition.resume.isEmpty == false && !definition.resume.contains("{id}") ? definition.resume : definition.launchCommand(sessionID: nil)
         }
-        return definition.resumeCommand(sessionID: id)
+        return definition.resumeCommand(sessionID: id, fish: ShellKind(path: shellPath()) == .fish)
     }
 
     /// Whether Gemini CLI has a saved conversation with this id (`~/.gemini/tmp/<project>/chats/session-<time>-<first 8 of the id>…`).
@@ -866,10 +866,11 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
         let logURL = paths.log(for: id)
         if session.log == nil {
             SessionHost.createLogIfMissing(logURL)
+            setAsideUnreadableLog(id)
             if restored || previous == nil, let old = try? Data(contentsOf: logURL), !old.isEmpty {
                 let kept = ReplaySanitizer.truncate(old, keep: logKeep)
                 if kept.count != old.count { SessionHost.writeLog(kept, to: logURL) }
-                _ = session.engine.feed(ReplaySanitizer.sanitize([UInt8](kept)))
+                replay(kept, in: session)
             }
             session.log = try? FileHandle(forUpdating: logURL)
             session.logSize = Int((try? session.log?.seekToEnd()) ?? 0)
@@ -1007,6 +1008,24 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
                 chmod(path, info.st_mode & 0o700)
             }
         }
+    }
+
+    /// Feeds old output to the session's terminal. The session is named in a file meanwhile: should its
+    /// output ever bring the service down, the next start knows whose it was instead of ending the same way.
+    func replay(_ old: Data, in session: LiveSession) {
+        try? Data(session.id.utf8).write(to: paths.replayingFile)
+        _ = session.engine.feed(ReplaySanitizer.sanitize([UInt8](old)))
+        try? FileManager.default.removeItem(at: paths.replayingFile)
+    }
+
+    /// Moves a session's output out of the way when the last service ended while reading it. It is kept, as "….log.unread".
+    func setAsideUnreadableLog(_ id: ID) {
+        guard let named = PlainFile.text(paths.replayingFile.path), named == id else { return }
+        let log = paths.log(for: id), aside = log.appendingPathExtension("unread")
+        try? FileManager.default.removeItem(at: aside)
+        try? FileManager.default.moveItem(at: log, to: aside)
+        try? FileManager.default.removeItem(at: paths.replayingFile)
+        SessionHost.createLogIfMissing(log)
     }
 
     static func createLogIfMissing(_ url: URL) {
@@ -1288,7 +1307,8 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
                     changed()
                 }
             case .cwd(let value):
-                guard let value, let path = SessionHost.path(fromOSC7: value) else { continue }
+                let shell = splashdown_pty_foreground_pgrp(session.master)
+                guard let value, let path = SessionHost.folder(reported: value, real: shell > 0 ? ProcInfo.workingDirectory(shell) : nil) else { continue }
                 session.sawOSC7 = true
                 setCwd(id, path)
             case .bell:
@@ -1317,14 +1337,28 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
         }
     }
 
-    static func path(fromOSC7 value: String) -> String? {
+    /// The folder of a session whose terminal reported one (OSC 7), where `real` is the folder of the program
+    /// in the foreground. Anything can print a report, also a computer reached over ssh, so it only decides
+    /// how the real folder is written (through which links). Nor does the Mac's own name count, which
+    /// changes with the network while a shell goes on using the one it started with.
+    static func folder(reported value: String, real: String?) -> String? {
+        var path: String?, host = ""
         if value.hasPrefix("file://") {
             let rest = value.dropFirst(7)
-            // A folder on another computer (a shell over ssh) says nothing about this one's.
-            guard let slash = rest.firstIndex(of: "/"), TerminalLinks.isThisMac(String(rest[..<slash])) else { return nil }
-            return String(rest[slash...]).removingPercentEncoding
+            if let slash = rest.firstIndex(of: "/") {
+                host = String(rest[..<slash])
+                path = String(rest[slash...]).removingPercentEncoding
+            }
+        } else if value.hasPrefix("/") {
+            path = value
         }
-        return value.hasPrefix("/") ? value : nil
+        if let real {
+            guard let path, let there = realpath(path, nil), let here = realpath(real, nil) else { return real }
+            defer { free(there); free(here) }
+            return strcmp(there, here) == 0 ? path : real
+        }
+        // The program's folder cannot be read (another user's, as after sudo): the name is all there is.
+        return !host.isEmpty && TerminalLinks.isThisMac(host) ? path : nil
     }
 
     func setCwd(_ id: ID, _ path: String) {

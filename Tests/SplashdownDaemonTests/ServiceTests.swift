@@ -145,13 +145,18 @@ import Testing
         #expect(SessionHost.detectPort(["listening on [::]:9229"]) == 9229)
         #expect(SessionHost.detectPort(["localhost:99999", "localhost:7"]) == nil)
         #expect(SessionHost.detectPort([]) == nil)
-        #expect(SessionHost.path(fromOSC7: "file://\(TerminalLinks.localHostName())/Users/me/my%20repo") == "/Users/me/my repo")
-        #expect(SessionHost.path(fromOSC7: "file:///Users/me") == "/Users/me" && SessionHost.path(fromOSC7: "file://localhost/Users/me") == "/Users/me")
-        // A shell on another computer names a folder there, not here.
-        #expect(SessionHost.path(fromOSC7: "file://some-other-computer/Users/me") == nil)
-        #expect(SessionHost.path(fromOSC7: "/plain/path") == "/plain/path")
-        #expect(SessionHost.path(fromOSC7: "file://hostonly") == nil)
-        #expect(SessionHost.path(fromOSC7: "relative") == nil)
+    }
+
+    @Test func aReportedFolderIsCheckedAgainstTheRealOne() {
+        func folder(_ reported: String, _ real: String?) -> String? { SessionHost.folder(reported: reported, real: real) }
+        // The report says through which link the user went there.
+        #expect(folder("file://any-name/tmp", "/private/tmp") == "/tmp")
+        #expect(folder("file://any-name/usr/lib", "/usr/share") == "/usr/share")
+        #expect(folder("file:///usr/lib", "/usr/share") == "/usr/share" && folder("nonsense", "/usr/share") == "/usr/share")
+        // Without the real one, only a report in this Mac's name counts.
+        #expect(folder("file://\(TerminalLinks.localHostName())/Users/me/my%20repo", nil) == "/Users/me/my repo")
+        #expect(folder("file://some-other-computer/Users/me", nil) == nil && folder("file:///Users/me", nil) == nil)
+        #expect(folder("/plain/path", nil) == nil && folder("file://hostonly", nil) == nil)
     }
 
     @Test func commandFinishedShowsUpForUnwatchedSessions() async throws {

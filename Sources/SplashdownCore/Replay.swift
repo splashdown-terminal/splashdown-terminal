@@ -51,7 +51,12 @@ public enum ReplaySanitizer {
             if kind == UInt8(ascii: "[") {
                 // CSI: parameters 0x30-0x3f, intermediates 0x20-0x2f, final 0x40-0x7e
                 var j = i + 2
-                while j < n, (0x20...0x3f).contains(input[j]) { j += 1 }
+                // A terminal carries out a control character inside a sequence, or ignores it, and reads on.
+                var controls: [UInt8] = []
+                while j < n, (0x20...0x3f).contains(input[j]) || isIgnoredInSequence(input[j]) {
+                    if input[j] != 0, input[j] < 0x20 { controls.append(input[j]) }
+                    j += 1
+                }
                 guard j < n else {
                     // Cut off at the end: what follows (the program's next output) completes it.
                     out.append(contentsOf: input[i...])
@@ -65,8 +70,12 @@ public enum ReplaySanitizer {
                     i = j
                     continue
                 }
-                let body = input[(i + 2)..<j]
-                if !isQueryCSI(body: body, final: final) { out.append(contentsOf: input[i...j]) }
+                let body = input[(i + 2)..<j].filter { !isIgnoredInSequence($0) }
+                if !isQueryCSI(body: body[...], final: final) {
+                    out.append(contentsOf: input[i...j])
+                } else {
+                    out.append(contentsOf: controls.filter { $0 != 0x05 })
+                }
                 i = j + 1
             } else if kind == UInt8(ascii: "]") || kind == UInt8(ascii: "P") || kind == UInt8(ascii: "_") || kind == UInt8(ascii: "^") {
                 // String sequences end with BEL or ESC \
@@ -112,6 +121,11 @@ public enum ReplaySanitizer {
             }
         }
         return out
+    }
+
+    /// Control characters that do not end a sequence they stand in: all but CAN, SUB and ESC.
+    static func isIgnoredInSequence(_ byte: UInt8) -> Bool {
+        byte == 0x7f || byte < 0x20 && byte != 0x18 && byte != 0x1a && byte != 0x1b
     }
 
     static func isQueryCSI(body: ArraySlice<UInt8>, final: UInt8) -> Bool {

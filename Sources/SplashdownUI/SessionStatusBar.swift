@@ -33,7 +33,11 @@ extension AppModel {
                 show("\((path as NSString).lastPathComponent) is no longer there", seconds: 5)
                 return
             }
-            if !AppDelegate.testMode { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+            guard let document = SessionBrief.document(at: path) else {
+                show("\((path as NSString).lastPathComponent) is not a document", seconds: 5)
+                return
+            }
+            if !AppDelegate.testMode { NSWorkspace.shared.open(document) }
         }
     }
 }
@@ -214,7 +218,7 @@ struct StatusStepButton: View {
 
     var help: String {
         switch step.kind {
-        case .git(.commit): return "Commit the changes here (Claude writes the message)"
+        case .git(.commit): return "Commit the changes here (Claude reads them and writes the message)"
         case .git(.commitAndPush): return "Commit what is left and push this branch"
         case .git(.mergeToMain): return "Merge this branch into main and push main"
         case .git(.pull): return "Bring in the remote's commits"

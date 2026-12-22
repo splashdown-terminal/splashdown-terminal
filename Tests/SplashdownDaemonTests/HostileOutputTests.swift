@@ -1,0 +1,73 @@
+import SplashdownCore
+@testable import SplashdownDaemonKit
+@testable import SwiftTerm
+import Foundation
+import Testing
+
+/// What a program prints, or a file shown with cat holds, comes from anywhere.
+@Suite struct HostileOutputTests {
+    @Test func askingForTheScreensChecksumSaysNothingAndBreaksNothing() {
+        let engine = TermEngine(cols: 200, rows: 100, scrollback: 10)
+        _ = engine.feed(Array("secret\u{1b}[H".utf8) + Array(String(repeating: "\u{10FFFD}", count: 18_000).utf8))
+        var replies: [String] = []
+        for query in ["\u{1b}[1;1;1;1;999;999*y", "\u{1b}[1;1;1;1;999;999*\u{0}y"] {
+            for case .reply(let bytes) in engine.feed(Array(query.utf8)) { replies.append(String(decoding: bytes, as: UTF8.self)) }
+        }
+        #expect(replies.count == 2 && replies.allSatisfy { $0.contains("1!~0000") }, "\(replies)")
+    }
+
+    /// The last service ended while it read this session's old output: the next one starts without it.
+    @Test func outputThatEndedTheServiceIsSetAsideAtTheNextStart() async throws {
+        let first = try Harness()
+        defer { try? FileManager.default.removeItem(at: first.home) }
+        let bad = await first.shell(name: "bad"), good = await first.shell(name: "good")
+        first.type(bad, "echo bad-$((40+2))\r")
+        first.type(good, "echo good-$((40+2))\r")
+        #expect(await first.screenContains(bad, "bad-42"))
+        #expect(await first.screenContains(good, "good-42"))
+        first.stop()
+        try bad.write(to: first.paths.replayingFile, atomically: true, encoding: .utf8)
+
+        let second = try Harness(home: first.home)
+        defer { second.cleanup() }
+        await second.wait("both back") { second.runtime(bad)?.runState == .running && second.runtime(good)?.runState == .running }
+        second.client.send(.attach(bad))
+        second.client.send(.attach(good))
+        await second.wait("the other one's output") { second.replay(good).contains("good-42") }
+        second.type(bad, "echo works-$((1+1))\r")
+        #expect(await second.screenContains(bad, "works-2"))
+        #expect(!second.replay(bad).contains("bad-42"))
+        let aside = try String(decoding: Data(contentsOf: second.paths.log(for: bad).appendingPathExtension("unread")), as: UTF8.self)
+        #expect(aside.contains("bad-42"))
+        #expect(!FileManager.default.fileExists(atPath: second.paths.replayingFile.path))
+    }
+
+    @Test func aPrintedFolderDoesNotMoveTheSession() async throws {
+        let h = try Harness()
+        defer { h.cleanup() }
+        let id = await h.shell()
+        h.type(id, "cd /usr/share\r")
+        await h.wait("cwd") { h.runtime(id)?.cwd == "/usr/share" }
+        h.type(id, "printf '\\e]7;file:///usr/lib\\a'; echo printed-$((1+1)); sleep 1\r")
+        #expect(await h.screenContains(id, "printed-2"))
+        #expect(h.runtime(id)?.cwd == "/usr/share")
+        // A shell keeps the name the Mac had when it started.
+        h.type(id, "HOST=name-on-another-network; cd /usr/lib\r")
+        await h.wait("cwd under the old name") { h.runtime(id)?.cwd == "/usr/lib" }
+    }
+
+    @Test func aLinkToAFileThatOpensSomethingElseIsRefused() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("bf-links-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func decision(_ name: String) -> UntrustedTerminalLink.Decision {
+            let file = dir.appendingPathComponent(name)
+            try? Data("x".utf8).write(to: file)
+            return UntrustedTerminalLink(file.absoluteString).decision
+        }
+        for name in ["a.fileloc", "a.FILELOC", "a.ftploc", "a.vncloc", "a.prefPane", "a.configprofile", "a.jnlp", "a.wflow"] {
+            #expect(decision(name) == .deny(.unsafeFile), "\(name)")
+        }
+        if case .allow = decision("notes.md") {} else { Issue.record("an ordinary document is opened") }
+    }
+}

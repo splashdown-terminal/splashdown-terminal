@@ -146,9 +146,12 @@ public struct AgentDefinition: Codable, Equatable, Identifiable, Sendable {
         return command
     }
 
-    public func resumeCommand(sessionID: String?) -> String {
-        if let sessionID, !sessionID.isEmpty, resume.contains("{id}") {
-            return resume.replacingOccurrences(of: "{id}", with: ShellQuote.quote(sessionID))
+    /// `fish`: the shell that reads the command is fish, which quotes in its own way.
+    public func resumeCommand(sessionID: String?, fish: Bool = false) -> String {
+        // An id can come off the screen: one that would be read as an option, or as keys, is none.
+        if let sessionID, !sessionID.isEmpty, resume.contains("{id}"), !sessionID.hasPrefix("-"),
+           !sessionID.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) {
+            return resume.replacingOccurrences(of: "{id}", with: fish ? ShellQuote.fishQuote(sessionID) : ShellQuote.quote(sessionID))
         }
         if !resume.isEmpty, !resume.contains("{id}") { return resume }
         return resumeLatest.isEmpty ? command : resumeLatest

@@ -55,14 +55,20 @@ public struct HookEvent: Equatable, Sendable {
     }
 
     static func summarize(tool: String, input: [String: Any]) -> String {
+        // A tool of an MCP server names its fields as it likes: a kind "description" must not stand for the rest.
+        if tool.hasPrefix("mcp__"), input.count > 1 { return json(input) }
         for key in ["command", "file_path", "path", "url", "pattern", "query", "description", "prompt"] {
             if let value = input[key] as? String, !value.isEmpty {
-                return TextUtil.oneLine(value, limit: 300)
+                return TextUtil.oneLine(TextUtil.showingHidden(value), limit: 300)
             }
         }
+        return json(input)
+    }
+
+    private static func json(_ input: [String: Any]) -> String {
         if let data = try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys]),
            let text = String(data: data, encoding: .utf8) {
-            return TextUtil.oneLine(text, limit: 300)
+            return TextUtil.oneLine(TextUtil.showingHidden(text), limit: 300)
         }
         return ""
     }
@@ -541,6 +547,23 @@ public enum TextUtil {
         let collapsed = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         if collapsed.count <= limit { return collapsed }
         return String(collapsed.prefix(max(0, limit - 1))) + "…"
+    }
+
+    /// Makes line breaks and invisible characters visible, in text the user decides on: a second command
+    /// on a line of its own must not read as part of the first.
+    public static func showingHidden(_ text: String) -> String {
+        var out = ""
+        for scalar in text.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .control where scalar == "\t": out += " "
+            case .control where scalar == "\n" || scalar == "\r", .lineSeparator, .paragraphSeparator: out += " ⏎ "
+            // A joiner inside an emoji is no trick.
+            case .format where scalar.value == 0x200D: out.unicodeScalars.append(scalar)
+            case .control, .format: out += "\\u{\(String(scalar.value, radix: 16, uppercase: true))}"
+            default: out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
     }
 
     /// Removes control characters and text-direction overrides from untrusted text.

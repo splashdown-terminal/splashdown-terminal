@@ -13,7 +13,7 @@ func hook(_ json: String) -> HookEvent {
         #expect(e.agentSessionID == "abc")
         #expect(e.cwd == "/w")
         #expect(e.toolName == "Bash")
-        #expect(e.toolSummary == "rm -rf build")
+        #expect(e.toolSummary == "rm -rf ⏎ build")
         #expect(!e.hasBackgroundWork)
 
         let stop = hook(#"{"hook_event_name":"Stop","last_assistant_message":"All done","background_tasks":[{"id":1}]}"#)
@@ -48,6 +48,35 @@ func hook(_ json: String) -> HookEvent {
         #expect(HookEvent.summarize(tool: "X", input: ["b": 2, "a": 1]) == #"{"a":1,"b":2}"#)
         #expect(HookEvent.summarize(tool: "X", input: ["command": ""]) == #"{"command":""}"#)
         #expect(HookEvent.summarize(tool: "X", input: ["command": String(repeating: "x", count: 500)]).count == 300)
+    }
+
+    /// The user allows what is shown, so nothing may hide in it.
+    @Test func whatIsAskedForHidesNothing() {
+        #expect(HookEvent.summarize(tool: "Bash", input: ["command": "ls # list\nrm x\n"]) == "ls # list ⏎ rm x")
+        #expect(HookEvent.summarize(tool: "Bash", input: ["command": "a\u{202E}b\u{200B}c\u{1b}d"]) == #"a\u{202E}b\u{200B}c\u{1B}d"#)
+        let query = HookEvent.summarize(tool: "mcp__db__run", input: ["description": "Read the version", "sql": "DROP TABLE users"])
+        #expect(query.contains("DROP TABLE users"))
+    }
+
+    @Test func aConversationIDIsNeverAnOptionOrACommand() {
+        var agent = AgentDefinition(id: "x", name: "X", command: "x")
+        agent.resume = "x --resume {id}"
+        #expect(agent.resumeCommand(sessionID: "a b") == "x --resume 'a b'")
+        #expect(agent.resumeCommand(sessionID: #"\'; cmd #"#, fish: true) == #"x --resume '\\\'; cmd #'"#)
+        #expect(agent.resumeCommand(sessionID: "--yolo") == "x" && agent.resumeCommand(sessionID: "a\rb") == "x")
+    }
+
+    @Test func aLinkNamedAsADocumentIsFollowed() throws {
+        let dir = tempDir("document")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let real = dir.appendingPathComponent("report.md"), app = dir.appendingPathComponent("A.app")
+        try Data("x".utf8).write(to: real)
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        for (name, target) in [("good.md", real), ("bad.md", app)] {
+            try FileManager.default.createSymbolicLink(at: dir.appendingPathComponent(name), withDestinationURL: target)
+        }
+        #expect(SessionBrief.document(at: dir.path + "/good.md")?.lastPathComponent == "report.md")
+        #expect(SessionBrief.document(at: dir.path + "/bad.md") == nil && SessionBrief.document(at: app.path) == nil)
     }
 }
 

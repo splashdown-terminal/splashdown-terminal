@@ -12,6 +12,7 @@ let E = "\u{1b}"
         "\u{1b}[>q", "\u{1b}[>0q", "\u{1b}[?u", "\u{1b}[14t", "\u{1b}[18t", "\u{1b}[21t", "\u{1b}[16t", "\u{1b}[1;1;1;1;1*y",
         "\u{1b}]10;?\u{07}", "\u{1b}]11;?\u{1b}\\", "\u{1b}]12;?\u{07}", "\u{1b}]4;1;?\u{07}", "\u{1b}]52;c;?\u{07}", "\u{1b}]7501;?\u{1b}\\",
         "\u{1b}]21;foreground=?\u{07}", "\u{1b}P$qm\u{1b}\\", "\u{1b}P+q544e\u{1b}\\", "\u{1b}_Gi=1,a=q;AAAA\u{1b}\\", "\u{1b}Z", "\u{05}",
+        "\u{1b}[1;1;1;1;1*\0y", "\u{1b}[\u{7f}c", "\u{1b}[6\u{05}n",
     ])
     func removesQueries(query: String) {
         #expect(text(ReplaySanitizer.sanitize(bytes("before" + query + "after"))) == "beforeafter")
@@ -26,6 +27,10 @@ let E = "\u{1b}"
     func keepsEverythingElse(sequence: String) {
         let input = bytes("a" + sequence + "b")
         #expect(ReplaySanitizer.sanitize(input) == input)
+    }
+
+    @Test func aControlCharacterInsideAQueryIsStillCarriedOut() {
+        #expect(text(ReplaySanitizer.sanitize(bytes("a\u{1b}[6\nnb"))) == "a\nb")
     }
 
     @Test func keepsIncompleteTails() {

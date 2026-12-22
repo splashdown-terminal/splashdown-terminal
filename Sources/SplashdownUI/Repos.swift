@@ -642,14 +642,14 @@ struct RepoSection: View {
                     RepoTaskButton(model: model, repo: repo, task: .commit,
                                    symbol: repo.hasConflicts ? "wand.and.stars" : "checkmark", label: "Commit",
                                    help: repo.hasConflicts ? "Claude resolves the conflicts, then everything is committed (not pushed)"
-                                       : "Commit every change here (Claude writes the message); nothing is pushed")
+                                       : "Commit every change here (Claude reads them and writes the message); nothing is pushed")
                 }
                 .padding(.horizontal, 2)
                 HStack(spacing: 4) {
                     RepoTaskButton(model: model, repo: repo, task: .commitAndPush,
                                    symbol: repo.hasConflicts ? "wand.and.stars" : "arrow.up", label: repo.hasConflicts ? "Resolve" : "Commit & Push",
                                    help: repo.hasConflicts ? "Claude resolves the conflicts and the result is committed here. Look it through, then press again to push"
-                                       : "Commit every change, bring in the remote's, and push", prominent: true)
+                                       : "Commit every change (Claude reads them and writes the message), bring in the remote's, and push", prominent: true)
                 }
                 .padding(.horizontal, 2)
                 if repo.canMergeToMain, let main = repo.mainBranch {

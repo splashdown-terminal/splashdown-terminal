@@ -289,6 +289,14 @@ public struct SessionBrief: Codable, Equatable, Sendable {
         return !["claude.md", "agents.md", "memory.md", "gemini.md"].contains(name)
     }
 
+    /// The file itself when it is a document, following links: a link named "report.md" may lead to a program.
+    public static func document(at path: String) -> URL? {
+        let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        guard ["md", "markdown", "html", "pdf", "docx", "pptx", "xlsx", "csv", "txt"].contains(url.pathExtension.lowercased()),
+              (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { return nil }
+        return url
+    }
+
     /// Takes in what a hook reported. Returns whether anything changed.
     public mutating func note(_ event: HookEvent, now: Date = Date()) -> Bool {
         let before = self

@@ -1,0 +1,53 @@
+diff --git a/Sources/SwiftTerm/Mac/UntrustedTerminalLink.swift b/Sources/SwiftTerm/Mac/UntrustedTerminalLink.swift
+index 595ae6a..b64dc89 100644
+--- a/Sources/SwiftTerm/Mac/UntrustedTerminalLink.swift
++++ b/Sources/SwiftTerm/Mac/UntrustedTerminalLink.swift
+@@ -189,9 +189,10 @@ private extension UntrustedTerminalLink {
+     }
+ 
+     static let unsafePathExtensions: Set<String> = [
+-        "action", "app", "applescript", "class", "command", "desktop",
+-        "inetloc", "jar", "mobileconfig", "mpkg", "pkg", "scpt", "terminal",
+-        "tool", "url", "webloc", "workflow",
++        "action", "afploc", "app", "appex", "applescript", "bundle", "class", "command", "configprofile",
++        "desktop", "fileloc", "ftploc", "inetloc", "jar", "jnlp", "kext", "mailloc", "mobileconfig", "mpkg",
++        "osax", "pkg", "plugin", "prefpane", "qlgenerator", "saver", "scpt", "scptd", "shortcut", "terminal",
++        "tool", "url", "vncloc", "webloc", "wflow", "workflow", "xpc",
+     ]
+ 
+     static let unsafeContentTypes: [UTType] = [.application, .executable, .script]
+diff --git a/Sources/SwiftTerm/Terminal.swift b/Sources/SwiftTerm/Terminal.swift
+index 2b79d3f..7ebfbb4 100644
+--- a/Sources/SwiftTerm/Terminal.swift
++++ b/Sources/SwiftTerm/Terminal.swift
+@@ -5280,27 +5280,10 @@ open class Terminal {
+     //   The x's are hexadecimal digits 0-9 and A-F.
+     func cmdDECRQCRA (_ pars: CsiParameters, _ collect: cstring)
+     {
+-        var checksum: UInt32 = 0
++        // Splashdown: always the answer an untrusted program gets. The checksum of one cell is its character,
++        // so a program on another computer could read what was on the screen before it was started.
+         let rid = pars.count > 0 ? pars [0] : 1
+-        let _ = pars.count > 1 ? pars [1] : 0
+-        var result = "0000"
+-        if (tdel?.isProcessTrusted(source: self) ?? false) && pars.count > 2 {
+-            if let (top, left, bottom, right) = getRectangleFromRequest(pars [2...]) {
+-                for row in top...bottom {
+-                    let line = buffer.lines [row+buffer.yBase]
+-                    for col in left...right {
+-                        let cell = line.packedView(at: col)
+-                        let text = cell.code == 0 ? " " : cell.getText()
+-                        
+-                        for scalar in text.unicodeScalars {
+-                            checksum += scalar.value
+-                        }
+-                    }
+-                }
+-            }
+-            result = String(checksum, radix: 16).leftPadding(toLength: 4, withPad: "0")
+-        }
+-        sendResponse (cc.DCS, "\(rid)!~\(result)", cc.ST)
++        sendResponse (cc.DCS, "\(rid)!~0000", cc.ST)
+     }
+ 
+     // Dispatcher for CSI .* z commands

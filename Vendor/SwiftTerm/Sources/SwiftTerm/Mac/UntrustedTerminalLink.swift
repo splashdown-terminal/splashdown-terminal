@@ -189,9 +189,10 @@ private extension UntrustedTerminalLink {
     }
 
     static let unsafePathExtensions: Set<String> = [
-        "action", "app", "applescript", "class", "command", "desktop",
-        "inetloc", "jar", "mobileconfig", "mpkg", "pkg", "scpt", "terminal",
-        "tool", "url", "webloc", "workflow",
+        "action", "afploc", "app", "appex", "applescript", "bundle", "class", "command", "configprofile",
+        "desktop", "fileloc", "ftploc", "inetloc", "jar", "jnlp", "kext", "mailloc", "mobileconfig", "mpkg",
+        "osax", "pkg", "plugin", "prefpane", "qlgenerator", "saver", "scpt", "scptd", "shortcut", "terminal",
+        "tool", "url", "vncloc", "webloc", "wflow", "workflow", "xpc",
     ]
 
     static let unsafeContentTypes: [UTType] = [.application, .executable, .script]

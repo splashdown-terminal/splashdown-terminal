@@ -48,6 +48,8 @@ public struct SplashdownPaths: Equatable, Sendable {
     public var workflowProgressFile: URL { workflowDir.appendingPathComponent("progress.json") }
     /// The programs in repositories' git settings the user has allowed (see `GitGuard`).
     public var gitApprovalsFile: URL { home.appendingPathComponent("git-allowed.json") }
+    /// Names the session whose old output is being read, while it is.
+    public var replayingFile: URL { home.appendingPathComponent("replaying") }
     public var usageFile: URL { home.appendingPathComponent("usage.json") }
     public var pidFile: URL { home.appendingPathComponent("daemon.pid") }
     public var handoffFile: URL { home.appendingPathComponent("handoff.json") }
