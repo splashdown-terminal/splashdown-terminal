@@ -95,12 +95,42 @@ public enum GitGuard {
         return true
     }
 
+    /// Whether what git writes in its folder stays there. It writes through symbolic links, and what it
+    /// writes holds text the repository chose (addresses, names of branches), so a link may only lead to
+    /// another git folder, as those of git-new-workdir and repo do.
+    static func writesStayInside(_ root: String) -> Bool {
+        guard let (gitDir, common) = Repos.gitDirs(of: root) else { return false }
+        let fm = FileManager.default
+        func inside(_ path: String) -> Bool {
+            var info = stat()
+            guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFLNK else { return true }
+            guard let target = real(path) else {
+                // The old way to say which branch is checked out, before its first commit.
+                let named = (try? fm.destinationOfSymbolicLink(atPath: path)) ?? ""
+                return (path as NSString).lastPathComponent == "HEAD" && named.hasPrefix("refs/heads/") && !named.contains("..")
+            }
+            let parts = target.split(separator: "/")
+            guard let folder = parts.lastIndex(where: { $0.hasSuffix(".git") }) else { return false }
+            // A link to the hooks is only read, one into them would make a program.
+            return folder < parts.count - 1 && (parts[folder + 1] != "hooks" || (path as NSString).lastPathComponent == "hooks")
+        }
+        for folder in Set([gitDir, common]) {
+            guard let names = try? fm.contentsOfDirectory(atPath: folder), names.allSatisfy({ inside(folder + "/" + $0) }),
+                  let logs = Repos.names(under: folder + "/logs", limit: 100_000), logs.allSatisfy({ inside(folder + "/logs/" + $0) }) else { return false }
+        }
+        return true
+    }
+
     /// Remotes written the way git did before its settings file, a file each, that lead to a program.
     static func oldRemotes(_ root: String) -> [GitSetting] {
         guard let (_, common) = Repos.gitDirs(of: root) else { return [] }
         var found: [GitSetting] = []
         for folder in ["remotes", "branches"] {
-            for name in (FileManager.default.enumerator(atPath: common + "/" + folder)?.allObjects as? [String] ?? []).sorted() {
+            guard let names = Repos.names(under: common + "/" + folder, limit: 1000) else {
+                found.append(GitSetting(key: folder, value: "more than can be looked through"))
+                continue
+            }
+            for name in names.sorted() {
                 let path = common + "/" + folder + "/" + name
                 var isFolder: ObjCBool = false
                 if FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), isFolder.boolValue { continue }
@@ -245,6 +275,7 @@ public enum GitGuard {
             "rerere": "enabled autoupdate", "init": "defaultbranch", "blame": "ignorerevsfile date coloring", "versionsort": "suffix",
             "transfer": "fsckobjects hiderefs unpacklimit", "http": "postbuffer version lowspeedlimit lowspeedtime", "protocol": "version",
             "credential": "username usehttppath", "receive": "denycurrentbranch denydeletes denynonfastforwards autogc fsckobjects unpacklimit",
+            "extensions": "objectformat compatobjectformat worktreeconfig relativeworktrees partialclone preciousobjects noop submodulepathconfig",
             "gui": "wmstate geometry encoding", "hub": "protocol", "commitgraph": "generationversion maxnewfilters readchangedpaths",
             "checkout": "defaultremote guess workers thresholdforparallelism", "sparse": "expectfilesoutsideofpatterns", "worktree": "guessremote userelativepaths",
             "clone": "defaultremotename filtersubmodules", "stash": "showpatch showstat showincludeuntracked", "clean": "requireforce",
@@ -271,7 +302,7 @@ public enum GitGuard {
     ]
 
     /// Sections whose settings only change colours and hints, or name commands for the user to type.
-    private static let whole: Set<String> = ["advice", "color", "column", "extensions", "alias"]
+    private static let whole: Set<String> = ["advice", "color", "column", "alias"]
 
     /// The filter settings `git lfs install` writes, word for word.
     private static let lfsFilter: [String: Set<String>] = [
@@ -291,13 +322,17 @@ public enum GitGuard {
         let text = value ?? ""
         if key == "core.fsmonitor" { return booleans.contains(text.lowercased()) } // else the name of a program
         if key == "core.worktree" { return leadsHome(text, root: root) }
-        if key == "credential.helper" { return ["", "osxkeychain", "cache", "store"].contains(text) }
+        if key == "credential.helper" { return ["", "osxkeychain"].contains(text) }
         if let exact = lfsFilter[key] { return exact.contains(text) }
+        // Newer versions of git take an address there: the branches would be kept somewhere else.
+        if key == "extensions.refstorage" { return ["files", "reftable"].contains(text.lowercased()) }
         if dot == last {
             if key == "remote.pushdefault" { return plainAddress(text) }
             return whole.contains(section) || plain.contains(key)
         }
         let middle = String(key[key.index(after: dot)..<last])
+        // Named on the command line, it would be read as an option.
+        if ["remote", "branch"].contains(section), middle.hasPrefix("-") { return false }
         switch (section, name) {
         case ("remote", "url"), ("remote", "pushurl"), ("branch", "remote"), ("branch", "pushremote"), ("submodule", "url"):
             return plainAddress(text)

@@ -147,7 +147,7 @@ public enum Actions {
 
     /// The GitHub repository a checkout pushes to: origin first, then any other remote.
     public static func slug(of root: String) -> String? {
-        let remotes = Repos.look(["remote"], in: root).out.split(separator: "\n").map(String.init)
+        let remotes = Repos.remotes(of: root)
         for remote in (remotes.contains("origin") ? ["origin"] : []) + remotes.filter({ $0 != "origin" }) {
             if let slug = slug(remoteURL: Repos.look(["remote", "get-url", remote], in: root).out) { return slug }
         }

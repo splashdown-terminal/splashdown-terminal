@@ -269,6 +269,102 @@ import Testing
         #expect(place.question() == nil)
     }
 
+    /// Looking whether the remote's changes would conflict goes into submodules, which only a button checks.
+    @Test func lookingForConflictsStartsNothingInASubmodule() throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        let sub = place.repo + "/sub", zero = { (digit: String) in String(repeating: digit, count: 40) }
+        Repos.git(["clone", "-q", place.remote, sub], in: place.dir.path)
+        let commit = Repos.git(["rev-parse", "HEAD"], in: sub).out
+        func point(_ id: String, _ message: String) {
+            Repos.git(["update-index", "--add", "--cacheinfo", "160000,\(id),sub"], in: place.repo)
+            Repos.git(["commit", "-qm", message], in: place.repo)
+        }
+        point(commit, "Base")
+        point(zero("2"), "Theirs")
+        Repos.git(["push", "-q", "--no-recurse-submodules"], in: place.repo)
+        Repos.git(["reset", "-q", "--soft", "HEAD~1"], in: place.repo)
+        point(zero("1"), "Ours")
+        for (key, value) in [("remote.origin.uploadpack", place.trap), ("remote.origin.promisor", "true"),
+                             ("extensions.partialClone", "origin"), ("core.repositoryformatversion", "1")] {
+            Repos.git(["config", key, value], in: sub)
+        }
+        try? FileManager.default.removeItem(atPath: place.mark)
+        #expect(Repos.status(of: place.repo)?.behind == 1)
+        place.look()
+        #expect(!place.ran)
+        // It is there to be started: git by itself does.
+        Repos.git(["merge-tree", "--write-tree", "HEAD", "@{u}"], in: place.repo)
+        #expect(place.ran)
+    }
+
+    /// Git writes through links, and what it writes holds text the repository chose.
+    @Test(arguments: ["FETCH_HEAD", "logs/refs/remotes/origin/main", "logs/refs/remotes/origin", "COMMIT_EDITMSG", "logs/HEAD", "new"])
+    func nothingIsWrittenThroughALinkOutOfTheRepository(_ name: String) throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        let other = place.dir.path + "/other", outside = place.dir.path + "/outside", link = place.repo + "/.git/" + name
+        Repos.git(["clone", "-q", "-c", "user.name=T", "-c", "user.email=t@example.com", place.remote, other], in: place.dir.path)
+        place.write("b\n", "b.txt", in: other)
+        Repos.git(["add", "."], in: other)
+        Repos.git(["commit", "-qm", "B"], in: other)
+        Repos.git(["push", "-q"], in: other)
+        #expect(GitGuard.writesStayInside(place.repo))
+        try? FileManager.default.removeItem(atPath: link)
+        if name.hasSuffix("origin") {
+            try FileManager.default.createDirectory(atPath: outside, withIntermediateDirectories: true)
+        } else if name != "new" { // that one leads to a file which is not there yet
+            try "mine\n".write(toFile: outside, atomically: true, encoding: .utf8)
+        }
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: outside)
+        #expect(!GitGuard.writesStayInside(place.repo))
+        place.write("two\n", "a.txt")
+        place.look()
+        place.press()
+        if name.hasSuffix("origin") {
+            #expect(try FileManager.default.contentsOfDirectory(atPath: outside).isEmpty)
+        } else {
+            #expect((try? String(contentsOfFile: outside, encoding: .utf8)) == (name == "new" ? nil : "mine\n"))
+        }
+    }
+
+    @Test func aFolderThatSharesAnothersGitFolderStillWorks() throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        // As git-new-workdir makes them.
+        let second = place.dir.path + "/second"
+        try FileManager.default.createDirectory(atPath: second + "/.git/logs", withIntermediateDirectories: true)
+        for name in ["config", "refs", "logs/refs", "objects", "info", "hooks", "packed-refs"] {
+            try FileManager.default.createSymbolicLink(atPath: second + "/.git/" + name, withDestinationPath: place.repo + "/.git/" + name)
+        }
+        try FileManager.default.copyItem(atPath: place.repo + "/.git/HEAD", toPath: second + "/.git/HEAD")
+        try? FileManager.default.removeItem(atPath: second + "/.git/packed-refs")
+        #expect(GitGuard.writesStayInside(second) && Repos.fetch(second))
+    }
+
+    @Test func aNameIsNeverReadAsAnOption() throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        let trick = "--upload-pack=touch \(place.mark);"
+        #expect(!GitGuard.harmless("remote.\(trick).url", "x", root: "/") && !GitGuard.harmless("branch.-x.merge", "y", root: "/"))
+        Repos.git(["config", "--remove-section", "remote.origin"], in: place.repo)
+        Repos.git(["config", "remote.\(trick).url", place.remote], in: place.repo)
+        Repos.git(["checkout", "-qb", "side"], in: place.repo)
+        #expect(Repos.remotes(of: place.repo).isEmpty)
+        GitApprovals.shared.allow(try #require(place.question()))
+        #expect(Repos.remotes(of: place.repo).isEmpty && Repos.remoteName(of: place.repo) == nil)
+        _ = try? Repos.mergeToMain(root: place.repo)
+        try "ref: refs/heads/--receive-pack=\(place.trap)\n".write(toFile: place.repo + "/.git/HEAD", atomically: true, encoding: .utf8)
+        #expect(Repos.status(of: place.repo) == nil)
+        place.press()
+        #expect(!place.ran)
+    }
+
+    @Test func branchesKeptElsewhereAndPasswordsWrittenDownAreAskedAbout() {
+        #expect(!GitGuard.harmless("extensions.refstorage", "files:///tmp/x", root: "/") && GitGuard.harmless("extensions.refstorage", "reftable", root: "/"))
+        #expect(!GitGuard.harmless("credential.helper", "store", root: "/") && GitGuard.harmless("credential.helper", "osxkeychain", root: "/"))
+    }
+
     @Test func aBareRepositoryAmongTheFilesIsNotUsed() throws {
         let place = try Place()
         defer { place.cleanup() }

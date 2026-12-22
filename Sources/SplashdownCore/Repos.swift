@@ -71,7 +71,7 @@ public struct RepoStatus: Equatable, Sendable {
         for line in text.split(separator: "\n") {
             if line.hasPrefix("# branch.head ") {
                 let head = String(line.dropFirst(14))
-                branch = head == "(detached)" ? nil : head
+                branch = ["(detached)", "(unknown)"].contains(head) ? nil : head
             } else if line.hasPrefix("# branch.upstream ") {
                 upstream = String(line.dropFirst(18))
             } else if line.hasPrefix("# branch.ab ") {
@@ -163,15 +163,23 @@ public enum Repos {
     /// hooks, and from the root the app found. See `GitGuard`.
     static func look(_ arguments: [String], in directory: String) -> Output {
         guard let root = root(of: directory) else { return (128, "", "not a git repository") }
-        return checked(GitGuard.verdict(root)) { run(GitGuard.unasked + arguments, in: root) }
+        return checked(GitGuard.verdict(root)) {
+            // A fetch is the one thing here that writes.
+            guard arguments.first != "fetch" || GitGuard.writesStayInside(root) else { return (128, "", linksLeadOut) }
+            return run(GitGuard.unasked + arguments, in: root, lazily: false)
+        }
     }
 
     /// For what the user pressed a button for: the same check, which then covers submodules too
     /// (staging and merging look into them). Hooks run, as when the user types the command.
     @discardableResult
     static func act(_ arguments: [String], in root: String) -> Output {
-        checked(GitGuard.verdict(root, submodules: true)) { run(arguments, in: root) }
+        checked(GitGuard.verdict(root, submodules: true)) {
+            GitGuard.writesStayInside(root) ? run(arguments, in: root) : (128, "", linksLeadOut)
+        }
     }
+
+    static let linksLeadOut = "links in its .git folder lead out of it, so nothing is written there"
 
     private static func checked(_ verdict: GitGuard.Verdict, _ body: () -> Output) -> Output {
         switch verdict {
@@ -179,6 +187,18 @@ public enum Repos {
         case .ask(let question): return (126, "", question.description)
         case .unreadable: return (128, "", "not a git repository")
         }
+    }
+
+    /// The files and folders under `path`, at most `limit`; nil when there are more, as when it is a link
+    /// to somewhere large. Links further in are not followed.
+    static func names(under path: String, limit: Int) -> [String]? {
+        guard let walker = FileManager.default.enumerator(atPath: path) else { return [] }
+        var names: [String] = []
+        while let name = walker.nextObject() as? String {
+            guard names.count < limit else { return nil }
+            names.append(name)
+        }
+        return names
     }
 
     /// Whether a cherry-pick or a revert waits to be committed.
@@ -192,7 +212,7 @@ public enum Repos {
     static func programFiles(_ root: String) -> [String: [Int64]] {
         guard let common = gitDirs(of: root)?.commonDir else { return [:] }
         var found: [String: [Int64]] = [:]
-        let hooks = FileManager.default.enumerator(atPath: common + "/hooks")?.allObjects as? [String] ?? []
+        let hooks = names(under: common + "/hooks", limit: 10_000) ?? []
         for name in hooks.map({ "hooks/" + $0 }) + ["info/attributes"] {
             var info = stat()
             guard stat(common + "/" + name, &info) == 0, info.st_mode & S_IFMT != S_IFDIR else { continue }
@@ -215,7 +235,9 @@ public enum Repos {
 
     /// Runs git without ever asking for anything. Returns the exit code and what it printed.
     /// `pinned`: only the repository in `root` itself is used, never one in a folder above it.
-    static func run(_ arguments: [String], in root: String, pinned: Bool = true, trimmed: Bool = true) -> Output {
+    /// `lazily`: what a partial clone lacks may be fetched on the way. In a submodule that goes by the
+    /// submodule's settings, which only a button's check has looked at.
+    static func run(_ arguments: [String], in root: String, pinned: Bool = true, trimmed: Bool = true, lazily: Bool = true) -> Output {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: gitProgram)
         process.arguments = ["-C", root] + arguments
@@ -231,6 +253,7 @@ public enum Repos {
         // The app polls `git status` every few seconds; it must not take index.lock and get in the way
         // of the user's own git commands.
         env["GIT_OPTIONAL_LOCKS"] = "0"
+        if !lazily { env["GIT_NO_LAZY_FETCH"] = "1" }
         if pinned {
             for name in GitGuard.redirecting { env[name] = nil }
             env["GIT_CEILING_DIRECTORIES"] = ((GitGuard.real(root) ?? root) as NSString).deletingLastPathComponent
@@ -260,12 +283,15 @@ public enum Repos {
 
     /// Asks the remote what is new. False when it could not be reached or git may not run here.
     public static func fetch(_ root: String) -> Bool {
-        look(["fetch", "--quiet", "--no-recurse-submodules"], in: root).code == 0
+        look(["fetch"] + fetchOptions, in: root).code == 0
     }
+
+    /// The file FETCH_HEAD is for a later "git merge FETCH_HEAD", which nothing here does.
+    static let fetchOptions = ["--quiet", "--no-recurse-submodules", "--no-write-fetch-head"]
 
     static func must(_ arguments: [String], in root: String, _ what: String) throws -> String {
         // Fetching runs no hooks and leaves submodules alone, whoever asked for it.
-        let result = arguments.first == "fetch" ? look(arguments + ["--no-recurse-submodules"], in: root) : act(arguments, in: root)
+        let result = arguments.first == "fetch" ? look(["fetch"] + fetchOptions + arguments.dropFirst(), in: root) : act(arguments, in: root)
         guard result.code == 0 else {
             let detail = result.err.isEmpty ? result.out : result.err
             throw Failure(what + (detail.isEmpty ? "" : ": " + TextUtil.oneLine(detail.split(separator: "\n").suffix(2).joined(separator: " "), limit: 200)))
@@ -285,6 +311,8 @@ public enum Repos {
         let result = look(["status", "--porcelain=v2", "--branch", "--ignore-submodules=dirty"], in: root)
         guard result.code == 0 else { return nil }
         status.read(porcelain: result.out)
+        // Git makes no such branch: the name would be read as an option.
+        if status.branch?.hasPrefix("-") == true { return nil }
         // What rarely changes (the remotes, the main branch, where the git folder is) is asked once
         // and kept until the repository's config or refs change: `git status` is then the only program
         // a look starts, where it used to be six.
@@ -361,7 +389,12 @@ public enum Repos {
         func newest(under path: String) -> Double {
             var latest = time(path)
             guard let walker = fm.enumerator(atPath: path) else { return latest }
-            while let name = walker.nextObject() as? String { latest = max(latest, time(path + "/" + name)) }
+            // A repository keeps loose refs by the hundred; a link to somewhere large is not walked through.
+            var count = 0
+            while count < 20_000, let name = walker.nextObject() as? String {
+                latest = max(latest, time(path + "/" + name))
+                count += 1
+            }
             return latest
         }
         return [time(gitDir + "/HEAD"), time(gitDir + "/logs/HEAD"), time(common + "/packed-refs"),
@@ -387,9 +420,13 @@ public enum Repos {
         return nil
     }
 
+    static func remotes(of root: String) -> [String] {
+        look(["remote"], in: root).out.split(separator: "\n").map(String.init).filter { !$0.hasPrefix("-") }
+    }
+
     /// "origin" when there is one, else the first remote; nil without any.
     static func remoteName(of root: String) -> String? {
-        let remotes = look(["remote"], in: root).out.split(separator: "\n").map(String.init)
+        let remotes = remotes(of: root)
         return remotes.contains("origin") ? "origin" : remotes.first
     }
 
@@ -423,7 +460,7 @@ public enum Repos {
         guard status.tracked else { throw Failure("\(status.branch ?? name) has not been pushed, so there is nothing to pull") }
         guard status.conflicted == 0, status.operation == nil else { throw Failure("\(name) has a merge or conflicts under way — finish it first") }
         progress("Fetching \(name)…")
-        _ = try must(["fetch", "--quiet"], in: root, "could not reach the remote of \(name)")
+        _ = try must(["fetch"], in: root, "could not reach the remote of \(name)")
         guard let fetched = Repos.status(of: root) else { throw Failure("\(name) could not be read") }
         guard fetched.behind > 0 else { return "\(name): already up to date" }
         progress("Pulling \(name)…")
@@ -460,7 +497,7 @@ public enum Repos {
         let remote = remoteName(of: root)
         if let remote {
             progress("Fetching \(name)…")
-            _ = try must(["fetch", "--quiet", remote], in: root, "could not reach the remote of \(name)")
+            _ = try must(["fetch", "--end-of-options", remote], in: root, "could not reach the remote of \(name)")
         }
         let remoteTip = remote.flatMap { commitID("refs/remotes/\($0)/\(main)", in: root) }
         guard let tip = commitID("HEAD", in: root) else { throw Failure("\(branch) has no commits") }
@@ -495,7 +532,7 @@ public enum Repos {
             if isAncestor(tip, of: base, in: root) { return "\(name): \(branch) is already in \(main)" }
             var new = tip
             if !isAncestor(base, of: tip, in: root) {
-                let tree = look(["merge-tree", "--write-tree", base, tip], in: root)
+                let tree = act(["merge-tree", "--write-tree", base, tip], in: root)
                 guard tree.code == 0, let treeID = tree.out.split(separator: "\n").first.map(String.init) else {
                     throw Failure("\(branch) conflicts with \(main) — pull \(main) into the branch and resolve it there first")
                 }
@@ -508,7 +545,7 @@ public enum Repos {
         did.append("merged \(branch) into \(main)")
         if let remote {
             progress("Pushing \(main)…")
-            _ = try must(["push", remote, "refs/heads/\(main):refs/heads/\(main)"], in: root, "merged, but could not push \(main)")
+            _ = try must(["push", "--end-of-options", remote, "refs/heads/\(main):refs/heads/\(main)"], in: root, "merged, but could not push \(main)")
             did.append("pushed")
         }
         return "\(name): " + did.joined(separator: ", ")
@@ -563,7 +600,7 @@ public enum Repos {
 
     /// Whether a file holds a line that starts or ends a conflict.
     static func hasMarkers(_ path: String) -> Bool {
-        guard let data = FileManager.default.contents(atPath: path) else { return false }
+        guard let data = PlainFile.data(path, limit: 500_000_000) else { return false }
         return data.split(separator: 0x0a).contains { $0.starts(with: Data("<<<<<<< ".utf8)) || $0.starts(with: Data(">>>>>>> ".utf8)) }
     }
 
@@ -664,7 +701,7 @@ public enum Repos {
 
         if status.tracked {
             progress("Fetching \(name)…")
-            _ = try must(["fetch", "--quiet"], in: root, "could not reach the remote of \(name)")
+            _ = try must(["fetch"], in: root, "could not reach the remote of \(name)")
             if let after = Repos.status(of: root) { status = after }
             if status.behind > 0 {
                 if act(["merge", "--no-edit", "@{u}"], in: root).code != 0 {
@@ -692,9 +729,9 @@ public enum Repos {
         if status.tracked {
             _ = try must(["push"], in: root, "could not push \(name)")
         } else {
-            let remotes = look(["remote"], in: root).out.split(separator: "\n").map(String.init)
+            let remotes = remotes(of: root)
             let remote = remotes.contains("origin") ? "origin" : (remotes.first ?? "origin")
-            _ = try must(["push", "-u", remote, branch], in: root, "could not push \(name)")
+            _ = try must(["push", "-u", "--end-of-options", remote, branch], in: root, "could not push \(name)")
         }
         did.append("pushed")
         return finish("\(name): " + did.joined(separator: ", "))
@@ -1178,7 +1215,7 @@ public final class RepoFacts: @unchecked Sendable {
         }
         var stamp = [time(common + "/config"), time(common + "/packed-refs"), time(common + "/refs/remotes"), time(common + "/refs/heads")]
         if let remotes = try? fm.contentsOfDirectory(atPath: common + "/refs/remotes") {
-            for remote in remotes.sorted() { stamp.append(time(common + "/refs/remotes/" + remote + "/HEAD")) }
+            for remote in remotes.sorted().prefix(200) { stamp.append(time(common + "/refs/remotes/" + remote + "/HEAD")) }
         }
         return stamp
     }
