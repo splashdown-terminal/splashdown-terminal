@@ -40,10 +40,12 @@ a change asks again. The git buttons have the same check, which then includes su
 
 - What Splashdown runs by itself never runs the repository's hooks and does not go into submodules, so changes
   inside a submodule's files do not count as "not committed". Fetching runs no hooks either.
+- Git writes nothing in a repository whose `.git` folder has links that lead out of it, other than to another git folder.
 - Commit, Pull, Push and Merge do run hooks, as the same command typed in a terminal does.
 - An approval is for the setting, not for what is in the script it names.
-- A bare repository among the files of another one is not used, and a session's report of a folder on
-  another computer is ignored.
+- A bare repository among the files of another one is not used.
+- A folder a program reports (OSC 7) counts only when the program in the foreground really is there, so output from another
+  computer or a file moves nothing.
 
 ## Claude and conflicts
 
@@ -51,6 +53,8 @@ a change asks again. The git buttons have the same check, which then includes su
 `.git` or `.claude`), and does not load the repository's Claude settings, hooks or MCP servers.
 Splashdown stages the result and concludes the merge or rebase. Nothing is pushed until the button is pressed
 again. The call that writes a commit message has no tools at all.
+It is sent what is about to be committed (up to 60,000 characters), with strings shaped like keys and passwords taken out;
+that goes to the user's Claude account through Claude Code on every Commit with changes.
 
 ## The automation socket
 
