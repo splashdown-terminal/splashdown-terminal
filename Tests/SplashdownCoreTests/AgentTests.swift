@@ -14,6 +14,14 @@ func hook(_ json: String) -> HookEvent {
         #expect(e.cwd == "/w")
         #expect(e.toolName == "Bash")
         #expect(e.toolSummary == "rm -rf ⏎ build")
+        // What is asked about is shown whole; what an agent is doing, in short.
+        var t = AgentTracker(declaredAgent: .claude)
+        let long = "echo " + String(repeating: "a", count: 2000) + " && rm -rf build"
+        t.hook(hook(#"{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"\#(long)"}}"#))
+        #expect(t.pending?.detail == long)
+        t.hook(hook(#"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"\#(long)"}}"#))
+        #expect(t.message.count <= 310)
+        #expect(TextUtil.wholeLine("abcdef", limit: 4).hasPrefix("abcd… (2 more characters are not shown here"))
         #expect(!e.hasBackgroundWork)
 
         let stop = hook(#"{"hook_event_name":"Stop","last_assistant_message":"All done","background_tasks":[{"id":1}]}"#)

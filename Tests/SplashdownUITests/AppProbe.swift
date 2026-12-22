@@ -9,6 +9,9 @@ enum AppProbe {
     static func dropped(_ paths: [String], shell: String) -> String? { TerminalController.droppedText(paths, shell: shell) }
     static func sanitizedPaste(_ text: String) -> String { TerminalController.sanitizedPaste(text) }
 
+    /// How many lines of a card's text the Inbox shows, by the name of its kind; nil is all of them.
+    static func inboxLines(_ kind: String) -> Int? { ActionKind(rawValue: kind).flatMap { ActionCard.detailLines($0, peek: false) } }
+
     /// What a terminal answers to `text`, shown as old output or as new.
     @MainActor static func answers(to text: String, old: Bool) async -> Int {
         final class Listener: NSObject, TerminalViewDelegate {

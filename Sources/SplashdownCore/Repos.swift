@@ -969,11 +969,15 @@ public enum ClaudeCLI {
         let root = status.root
         let files = Repos.conflictedFiles(root)
         guard !files.isEmpty else { return } // a rebase that only waits to go on
+        guard path(environment: environment) != nil else { throw Repos.Failure("Claude Code was not found, so the conflicts in \(status.name) were left alone") }
+        guard knowsRestricted(environment) else {
+            throw Repos.Failure("this Claude Code cannot be kept to the files of \(status.name), so the conflicts were left alone: update it (claude update) and press again")
+        }
         let unmarked = files.filter { !Repos.hasMarkers(root + "/" + $0) }
         let guarded = Repos.programFiles(root)
         let signIn = signInSettings(environment)
         defer { if let signIn { try? FileManager.default.removeItem(at: signIn) } }
-        let extra = knowsRestricted(environment) ? ["--restricted"] + (signIn.map { ["--settings", $0.path] } ?? []) : []
+        let extra = ["--restricted"] + (signIn.map { ["--settings", $0.path] } ?? [])
         let before = unmarked.map { PlainFile.data(root + "/" + $0, limit: 500_000_000) }
         let history = Repos.look(["log", "--merge", "--left-right", "--no-ext-diff", "--no-textconv", "-p", "-n", "40"], in: root).out
         switch run(Repos.resolvePrompt(status, files: files, unmarked: unmarked), input: String(history.prefix(100_000)), in: root,
@@ -999,7 +1003,7 @@ public enum ClaudeCLI {
     }
 
     /// Claude Code's own confinement (file tools only inside the folder, no settings files), which older
-    /// versions do not have and would refuse to start with.
+    /// versions do not have. Without it Claude could read any file of the user's, so it is not asked at all.
     static func knowsRestricted(_ environment: [String: String]) -> Bool {
         guard let claude = path(environment: environment) else { return false }
         let help = Process(), pipe = Pipe()

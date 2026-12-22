@@ -6,7 +6,7 @@ import Testing
 private let headlessClaude = #"""
 #!/bin/sh
 case "$*" in
-  *--help*) ;;
+  *--help*) echo '  --restricted';;
   *--model*) cat > /dev/null; echo "Describe the change";;
   *) printf 'both\n' > notes.txt; git add notes.txt; echo resolved >> "$HOME/claude-was-asked";;
 esac

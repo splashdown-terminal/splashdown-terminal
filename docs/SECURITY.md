@@ -51,10 +51,18 @@ a change asks again. The git buttons have the same check, which then includes su
 
 "Resolve" has Claude Code edit the files in conflict. It has no shell, may edit only inside the repository (not
 `.git` or `.claude`), and does not load the repository's Claude settings, hooks or MCP servers.
+A Claude Code without `--restricted`, which keeps its file tools to the folder, is not asked: update it first.
 Splashdown stages the result and concludes the merge or rebase. Nothing is pushed until the button is pressed
 again. The call that writes a commit message has no tools at all.
 It is sent what is about to be committed (up to 60,000 characters), with strings shaped like keys and passwords taken out;
 that goes to the user's Claude account through Claude Code on every Commit with changes.
+
+## Links and questions from programs
+
+- A click on a link to a file opens text, source code, pictures, sound, film, PDF and plain folders. Files that can run
+  something are refused, and every other kind is shown in Finder instead of opened.
+- The Inbox shows all of what an agent asks to do, above the buttons that answer (up to 20,000 characters; then it says how
+  much is missing).
 
 ## The automation socket
 

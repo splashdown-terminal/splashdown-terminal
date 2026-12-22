@@ -283,6 +283,12 @@ struct ActionCard: View {
     @State private var screen: [String] = []
     @State private var timer: Timer?
 
+    /// Nil shows all of it. What waits for an answer is never cut: the end of a command counts as much as its start,
+    /// and the buttons come after it.
+    static func detailLines(_ kind: ActionKind, peek: Bool) -> Int? {
+        kind.blocking && kind != .failed ? nil : peek ? 20 : 4
+    }
+
     var color: Color {
         switch item.kind {
         case .permission, .question, .auth: return Tok.warn
@@ -329,7 +335,8 @@ struct ActionCard: View {
                 Text(item.detail)
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundStyle(Tok.text2)
-                    .lineLimit(peek ? 20 : 4)
+                    .lineLimit(ActionCard.detailLines(item.kind, peek: peek))
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(8)
                     .background(Tok.bg0.opacity(0.6))

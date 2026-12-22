@@ -9,6 +9,8 @@ public struct HookEvent: Equatable, Sendable {
     public var prompt: String?
     public var toolName: String?
     public var toolSummary: String?
+    /// The same, whole: what the user reads before allowing it.
+    public var toolDetail: String?
     /// The command line of a shell tool call, whole.
     public var toolCommand: String?
     public var message: String?
@@ -40,7 +42,9 @@ public struct HookEvent: Equatable, Sendable {
         if let tasks = json["background_tasks"] as? [Any], !tasks.isEmpty { hasBackgroundWork = true }
         if let crons = json["session_crons"] as? [Any], !crons.isEmpty { hasBackgroundWork = true }
         if let input = json["tool_input"] as? [String: Any] {
-            toolSummary = HookEvent.summarize(tool: toolName ?? "", input: input)
+            let whole = HookEvent.describe(tool: toolName ?? "", input: input)
+            toolSummary = TextUtil.oneLine(whole, limit: 300)
+            toolDetail = TextUtil.wholeLine(whole)
             toolCommand = input["command"] as? String
             toolFilePath = (input["file_path"] as? String) ?? (input["path"] as? String)
             if let qs = input["questions"] as? [[String: Any]] {
@@ -55,11 +59,15 @@ public struct HookEvent: Equatable, Sendable {
     }
 
     static func summarize(tool: String, input: [String: Any]) -> String {
+        TextUtil.oneLine(describe(tool: tool, input: input), limit: 300)
+    }
+
+    static func describe(tool: String, input: [String: Any]) -> String {
         // A tool of an MCP server names its fields as it likes: a kind "description" must not stand for the rest.
         if tool.hasPrefix("mcp__"), input.count > 1 { return json(input) }
         for key in ["command", "file_path", "path", "url", "pattern", "query", "description", "prompt"] {
             if let value = input[key] as? String, !value.isEmpty {
-                return TextUtil.oneLine(TextUtil.showingHidden(value), limit: 300)
+                return TextUtil.showingHidden(value)
             }
         }
         return json(input)
@@ -68,7 +76,7 @@ public struct HookEvent: Equatable, Sendable {
     private static func json(_ input: [String: Any]) -> String {
         if let data = try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys]),
            let text = String(data: data, encoding: .utf8) {
-            return TextUtil.oneLine(TextUtil.showingHidden(text), limit: 300)
+            return TextUtil.showingHidden(text)
         }
         return ""
     }
@@ -184,7 +192,7 @@ public struct AgentTracker: Codable, Equatable, Sendable {
         case "PostToolUse", "AfterTool", "PostCompact", "SubagentStop":
             set(.working, state == .working ? message : toolLine(event))
         case "PermissionRequest":
-            wait(.permission, title: "Allow \(event.toolName ?? "tool")?", detail: event.toolSummary ?? "")
+            wait(.permission, title: "Allow \(event.toolName ?? "tool")?", detail: event.toolDetail ?? "")
         case "Elicitation":
             wait(.question, title: TextUtil.oneLine(event.message ?? "\(displayName) has a question", limit: 160), detail: "")
         case "Notification":
@@ -488,7 +496,7 @@ public struct AgentTracker: Codable, Equatable, Sendable {
             // A side panel may share the row, a long way to the right.
             if let gap = command.range(of: "     ") { command = String(command[..<gap.lowerBound]) }
             command = command.trimmingCharacters(in: CharacterSet(charactersIn: " │┃"))
-            if !command.isEmpty { return TextUtil.oneLine(command, limit: 300) }
+            if !command.isEmpty { return TextUtil.wholeLine(command) }
         }
         return nil
     }
@@ -547,6 +555,13 @@ public enum TextUtil {
         let collapsed = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         if collapsed.count <= limit { return collapsed }
         return String(collapsed.prefix(max(0, limit - 1))) + "…"
+    }
+
+    /// What the user decides on, uncut. One too long to be shown says how much is missing.
+    static func wholeLine(_ text: String, limit: Int = 20_000) -> String {
+        let line = oneLine(text, limit: .max)
+        guard line.count > limit else { return line }
+        return line.prefix(limit) + "… (\(line.count - limit) more characters are not shown here: read them in the session before you answer)"
     }
 
     /// Makes line breaks and invisible characters visible, in text the user decides on: a second command

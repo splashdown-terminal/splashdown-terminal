@@ -107,6 +107,26 @@ struct UntrustedTerminalLink: Equatable {
         value.unicodeScalars.contains(where: isUnsafeCharacter)
     }
 
+    /// Splashdown: whether an approved link is opened by its application at once. For files only the kinds that
+    /// are looked at or edited: text and source code, pictures, sound, film, PDF, and plain folders.
+    static func opensDirectly(_ url: URL) -> Bool {
+        guard url.isFileURL else { return true }
+        guard let values = try? url.resourceValues(forKeys: [.contentTypeKey, .isDirectoryKey, .isPackageKey]) else { return false }
+        // Finder itself shows a folder, unless it is a document or a program made of files.
+        if values.isDirectory == true { return values.isPackage != true && (values.contentType?.conforms(to: .folder) ?? false) }
+        // Text to the system, but taken in by the calendar or the address book.
+        let imported: [UTType] = [.calendarEvent, .vCard, .emailMessage, .internetShortcut]
+        if let type = values.contentType, !imported.contains(where: { type.conforms(to: $0) }),
+           [UTType.text, .image, .audiovisualContent, .pdf].contains(where: { type.conforms(to: $0) }) { return true }
+        return plainTextExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    /// Text files the system has no type for.
+    static let plainTextExtensions: Set<String> = [
+        "cfg", "conf", "cs", "css", "dart", "ex", "exs", "go", "gradle", "ini", "jsonl", "jsx", "kt", "kts", "less", "lock", "lua",
+        "markdown", "md", "mdx", "proto", "rs", "scala", "scss", "sql", "svelte", "tf", "toml", "ts", "tsx", "vue", "zig",
+    ]
+
     /// Shows the effective target on one line.
     var displayString: String {
         let normalized: String

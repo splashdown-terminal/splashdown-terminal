@@ -5288,7 +5288,7 @@ extension TerminalView {
     public static func openDefaultLink (_ link: String)
     {
         TerminalLinkOpening.request(defaultLinkTarget(link, isExplicit: false), window: nil) {
-            NSWorkspace.shared.open($0)
+            TerminalLinkOpening.openOrShow($0)
         }
     }
 

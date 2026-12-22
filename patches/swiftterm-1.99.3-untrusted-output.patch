@@ -1,8 +1,86 @@
+diff --git a/Sources/SwiftTerm/Mac/MacTerminalView.swift b/Sources/SwiftTerm/Mac/MacTerminalView.swift
+index bfa6c77..feb35d3 100644
+--- a/Sources/SwiftTerm/Mac/MacTerminalView.swift
++++ b/Sources/SwiftTerm/Mac/MacTerminalView.swift
+@@ -5288,7 +5288,7 @@ extension TerminalView {
+     public static func openDefaultLink (_ link: String)
+     {
+         TerminalLinkOpening.request(defaultLinkTarget(link, isExplicit: false), window: nil) {
+-            NSWorkspace.shared.open($0)
++            TerminalLinkOpening.openOrShow($0)
+         }
+     }
+ 
+diff --git a/Sources/SwiftTerm/Mac/TerminalLinkOpening.swift b/Sources/SwiftTerm/Mac/TerminalLinkOpening.swift
+index 30d7355..07db343 100644
+--- a/Sources/SwiftTerm/Mac/TerminalLinkOpening.swift
++++ b/Sources/SwiftTerm/Mac/TerminalLinkOpening.swift
+@@ -65,6 +65,15 @@ enum TerminalLinkOpening {
+         }
+     }
+ 
++    /// Splashdown: a file of a kind not known to be harmless is shown in Finder, where opening it is a step of its own.
++    static func openOrShow(_ url: URL) {
++        if UntrustedTerminalLink.opensDirectly(url) {
++            NSWorkspace.shared.open(url)
++        } else {
++            NSWorkspace.shared.activateFileViewerSelecting([url])
++        }
++    }
++
+     static func confirmationAlert(for url: URL, displayString: String) -> NSAlert {
+         let handler = NSWorkspace.shared.urlForApplication(toOpen: url)
+             .map { $0.deletingPathExtension().lastPathComponent }
+@@ -136,7 +145,7 @@ extension TerminalView {
+         params: [String: String],
+         isExplicit: Bool,
+         presentAlert: @escaping TerminalLinkOpening.Presentation = TerminalLinkOpening.present,
+-        open: @escaping @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
++        open: @escaping @MainActor (URL) -> Void = { TerminalLinkOpening.openOrShow($0) }
+     ) {
+         guard allowsLink(isExplicit: isExplicit) else { return }
+         let policy = TerminalLinkPolicy(check: { [weak self] link, approved in
+@@ -223,7 +232,7 @@ extension TerminalLinkRequest {
+         return TerminalLinkPolicy(check: { link, approved in
+             let target = TerminalView.defaultLinkTarget(link, isExplicit: isExplicit)
+             TerminalLinkOpening.request(target, window: nil, open: approved)
+-        }, open: { NSWorkspace.shared.open($0) })
++        }, open: { TerminalLinkOpening.openOrShow($0) })
+     }
+ 
+     /// Checks a link with SwiftTerm's policy, then opens it with its default handler.
 diff --git a/Sources/SwiftTerm/Mac/UntrustedTerminalLink.swift b/Sources/SwiftTerm/Mac/UntrustedTerminalLink.swift
-index 595ae6a..b64dc89 100644
+index 595ae6a..c54924c 100644
 --- a/Sources/SwiftTerm/Mac/UntrustedTerminalLink.swift
 +++ b/Sources/SwiftTerm/Mac/UntrustedTerminalLink.swift
-@@ -189,9 +189,10 @@ private extension UntrustedTerminalLink {
+@@ -107,6 +107,26 @@ struct UntrustedTerminalLink: Equatable {
+         value.unicodeScalars.contains(where: isUnsafeCharacter)
+     }
+ 
++    /// Splashdown: whether an approved link is opened by its application at once. For files only the kinds that
++    /// are looked at or edited: text and source code, pictures, sound, film, PDF, and plain folders.
++    static func opensDirectly(_ url: URL) -> Bool {
++        guard url.isFileURL else { return true }
++        guard let values = try? url.resourceValues(forKeys: [.contentTypeKey, .isDirectoryKey, .isPackageKey]) else { return false }
++        // Finder itself shows a folder, unless it is a document or a program made of files.
++        if values.isDirectory == true { return values.isPackage != true && (values.contentType?.conforms(to: .folder) ?? false) }
++        // Text to the system, but taken in by the calendar or the address book.
++        let imported: [UTType] = [.calendarEvent, .vCard, .emailMessage, .internetShortcut]
++        if let type = values.contentType, !imported.contains(where: { type.conforms(to: $0) }),
++           [UTType.text, .image, .audiovisualContent, .pdf].contains(where: { type.conforms(to: $0) }) { return true }
++        return plainTextExtensions.contains(url.pathExtension.lowercased())
++    }
++
++    /// Text files the system has no type for.
++    static let plainTextExtensions: Set<String> = [
++        "cfg", "conf", "cs", "css", "dart", "ex", "exs", "go", "gradle", "ini", "jsonl", "jsx", "kt", "kts", "less", "lock", "lua",
++        "markdown", "md", "mdx", "proto", "rs", "scala", "scss", "sql", "svelte", "tf", "toml", "ts", "tsx", "vue", "zig",
++    ]
++
+     /// Shows the effective target on one line.
+     var displayString: String {
+         let normalized: String
+@@ -189,9 +209,10 @@ private extension UntrustedTerminalLink {
      }
  
      static let unsafePathExtensions: Set<String> = [

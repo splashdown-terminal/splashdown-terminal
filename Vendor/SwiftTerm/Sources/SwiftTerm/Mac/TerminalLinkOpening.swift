@@ -65,6 +65,15 @@ enum TerminalLinkOpening {
         }
     }
 
+    /// Splashdown: a file of a kind not known to be harmless is shown in Finder, where opening it is a step of its own.
+    static func openOrShow(_ url: URL) {
+        if UntrustedTerminalLink.opensDirectly(url) {
+            NSWorkspace.shared.open(url)
+        } else {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+
     static func confirmationAlert(for url: URL, displayString: String) -> NSAlert {
         let handler = NSWorkspace.shared.urlForApplication(toOpen: url)
             .map { $0.deletingPathExtension().lastPathComponent }
@@ -136,7 +145,7 @@ extension TerminalView {
         params: [String: String],
         isExplicit: Bool,
         presentAlert: @escaping TerminalLinkOpening.Presentation = TerminalLinkOpening.present,
-        open: @escaping @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
+        open: @escaping @MainActor (URL) -> Void = { TerminalLinkOpening.openOrShow($0) }
     ) {
         guard allowsLink(isExplicit: isExplicit) else { return }
         let policy = TerminalLinkPolicy(check: { [weak self] link, approved in
@@ -223,7 +232,7 @@ extension TerminalLinkRequest {
         return TerminalLinkPolicy(check: { link, approved in
             let target = TerminalView.defaultLinkTarget(link, isExplicit: isExplicit)
             TerminalLinkOpening.request(target, window: nil, open: approved)
-        }, open: { NSWorkspace.shared.open($0) })
+        }, open: { TerminalLinkOpening.openOrShow($0) })
     }
 
     /// Checks a link with SwiftTerm's policy, then opens it with its default handler.

@@ -7,7 +7,7 @@ with Splashdown's changes, applied in this order:
 - `../../patches/swiftterm-1.99.3-hidden-surfaces.patch`: a terminal out of every window gives back its
   Metal drawables (2026-11-28).
 - `../../patches/swiftterm-1.99.3-untrusted-output.patch`: the screen checksum query (DECRQCRA) never reads the
-  screen, and more kinds of files are not opened from a link (2026-12-22).
+  screen, more kinds of files are not opened from a link, and only kinds known to be harmless open at once (2026-12-22).
 
 Only the library and its build-info plugin are kept. To update: check out a newer tag, apply the
 patches, and copy the same folders here again.

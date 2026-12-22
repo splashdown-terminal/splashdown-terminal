@@ -289,6 +289,25 @@ private struct Sandbox {
         #expect(throws: Repos.Failure.self) { try ClaudeCLI.resolveConflicts(status, environment: environment) }
     }
 
+    @Test func aClaudeThatCannotBeConfinedIsNotAskedToResolve() throws {
+        let box = Sandbox()
+        defer { box.cleanup() }
+        let repo = try conflicting(box), mark = box.dir.path + "/asked"
+        Repos.git(["fetch"], in: repo)
+        Repos.git(["merge", "origin/main"], in: repo)
+        let status = try #require(Repos.status(of: repo)), before = box.read("a.txt", in: repo)
+        do {
+            try ClaudeCLI.resolveConflicts(status, environment: Self.claude(box, help: "--model", "touch '\(mark)'"))
+            Issue.record("it was asked")
+        } catch let failure as Repos.Failure {
+            #expect(failure.message.contains("update it (claude update)"), "\(failure.message)")
+        }
+        #expect(!FileManager.default.fileExists(atPath: mark) && box.read("a.txt", in: repo) == before)
+        // One that can is asked, and confined.
+        try ClaudeCLI.resolveConflicts(status, environment: Self.claude(box, "echo \"$@\" > '\(mark)'; cat >/dev/null; echo 'KEEP gone.txt'"))
+        #expect(try String(contentsOfFile: mark, encoding: .utf8).contains("--restricted"))
+    }
+
     @Test func eachGitButtonDoesItsOwnPart() throws {
         let box = Sandbox()
         defer { box.cleanup() }

@@ -527,6 +527,11 @@ import SplashdownDaemonKit
 
 /// Text Splashdown pastes for you loses the control characters a program would act on.
 @Suite struct PasteTextTests {
+    @Test func whatWaitsForAnAnswerIsShownWhole() {
+        #expect(AppProbe.inboxLines("permission") == nil && AppProbe.inboxLines("question") == nil)
+        #expect(AppProbe.inboxLines("finished") == 4 && AppProbe.inboxLines("failed") == 4)
+    }
+
     @Test func questionsInOldOutputAreNotAnswered() async {
         #expect(await AppProbe.answers(to: "\u{1b}[c", old: false) == 1)
         #expect(await AppProbe.answers(to: "\u{1b}[c", old: true) == 0)
