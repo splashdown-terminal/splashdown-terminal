@@ -18,8 +18,8 @@ on:
         options: [auto, patch, minor, major]
         default: auto
 
-permissions:
-  contents: write
+# Each job asks for what it needs.
+permissions: {}
 
 # One release at a time, so two runs in a row get two different numbers.
 concurrency:
@@ -27,20 +27,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  # Runs the tests with a token that can only read, and without the signing secrets.
+  test:
     # The image with the Xcode the app is developed with (Swift 6.4). macos-26 stops at
     # Swift 6.3, which rejects some code that 6.4 accepts.
     runs-on: xcode-27
-    # Apple's notary service usually answers in minutes, but it is asked twice.
-    timeout-minutes: 75
-    # Holds the signing secrets. Limit it to the main branch in the repository's settings.
-    environment: release
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      skip: ${{ steps.version.outputs.skip }}
     env:
       VERSION_FILE: Sources/SplashdownDaemonKit/SessionHost.swift
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
+          # The steps after this run the repository's code; they get no token to push with.
+          persist-credentials: false
 
       - name: Work out the version
         id: version
@@ -74,7 +79,15 @@ jobs:
           fi
           echo "Releasing $next (previous: ${last:-none})"
           echo "version=$next" >> "$GITHUB_OUTPUT"
-          sed -i '' "s/static let current = \".*\"/static let current = \"$next\"/" "$VERSION_FILE"
+
+      - name: Write the version into the source
+        if: steps.version.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          sed -i '' "s/static let current = \".*\"/static let current = \"$VERSION\"/" "$VERSION_FILE"
+          grep -q "static let current = \"$VERSION\"" "$VERSION_FILE"
 
       - name: Toolchain
         if: steps.version.outputs.skip != 'true'
@@ -111,10 +124,37 @@ jobs:
           fi
           exit $code
 
-      # After the tests, so nothing they run can reach the certificate. A release without it fails
+  # Builds from a fresh checkout of the same commit: nothing is taken over from the tests but the version.
+  release:
+    needs: test
+    if: needs.test.outputs.skip != 'true'
+    runs-on: xcode-27
+    # Apple's notary service usually answers in minutes, but it is asked twice.
+    timeout-minutes: 75
+    # Holds the signing secrets. Limit it to the main branch in the repository's settings.
+    environment: release
+    permissions:
+      contents: write # publishes the release
+    env:
+      VERSION_FILE: Sources/SplashdownDaemonKit/SessionHost.swift
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          # The steps after this run the repository's code; they get no token to push with.
+          persist-credentials: false
+
+      - name: Write the version into the source
+        env:
+          VERSION: ${{ needs.test.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Not a version number."; exit 1; }
+          sed -i '' "s/static let current = \".*\"/static let current = \"$VERSION\"/" "$VERSION_FILE"
+          grep -q "static let current = \"$VERSION\"" "$VERSION_FILE"
+
+      # In a job of its own, so nothing the tests run can reach the certificate. A release without it fails
       # here: an installed signed copy refuses an unsigned update, and Homebrew users get a warning.
       - name: Prepare signing
-        if: steps.version.outputs.skip != 'true'
         env:
           P12: ${{ secrets.DEVELOPER_ID_P12 }}
           P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
@@ -147,7 +187,6 @@ jobs:
           echo "CODESIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
 
       - name: Build, sign and notarise the disk image
-        if: steps.version.outputs.skip != 'true'
         env:
           NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
           NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER_ID }}
@@ -160,16 +199,16 @@ jobs:
           rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/notary.p8"
 
       - name: Check what was built
-        if: steps.version.outputs.skip != 'true'
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.test.outputs.version }}
         run: |
           set -euo pipefail
           app=dist/Splashdown.app
           codesign --verify --deep --strict "$app"
+          eval "$(grep '^REQUIREMENT=' install.sh)"
           for item in "$app" "dist/Splashdown-$VERSION.dmg"; do
-            # Signed with a Developer ID, and with Apple's notarisation ticket attached.
-            codesign --verify -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$item"
+            # Signed as install.sh and the app's updater demand, and with Apple's notarisation ticket attached.
+            codesign --verify -R="$REQUIREMENT" "$item"
             xcrun stapler validate "$item"
           done
           built="$("$app/Contents/MacOS/splashdownctl" version)"
@@ -188,9 +227,8 @@ jobs:
           (cd dist && shasum -a 256 -c "Splashdown-$VERSION.dmg.sha256")
 
       - name: Write the Homebrew cask
-        if: steps.version.outputs.skip != 'true'
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.test.outputs.version }}
         run: |
           set -euo pipefail
           sum="$(awk '{ print $1 }' "dist/Splashdown-$VERSION.dmg.sha256")"
@@ -202,10 +240,9 @@ jobs:
           cat dist/splashdown.rb
 
       - name: Publish the release
-        if: steps.version.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.test.outputs.version }}
         run: |
           gh release create "v$VERSION" \
             "dist/Splashdown-$VERSION.dmg" "dist/Splashdown-$VERSION.dmg.sha256" "dist/splashdown.rb" \
@@ -214,10 +251,9 @@ jobs:
       # The tap is a public repository of its own, splashdown-terminal/homebrew-tap. TAP_DEPLOY_KEY is
       # the private half of a deploy key with write access to that repository and nothing else.
       - name: Update the Homebrew tap
-        if: steps.version.outputs.skip != 'true'
         env:
           TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.test.outputs.version }}
         run: |
           set -euo pipefail
           [ -n "$TAP_DEPLOY_KEY" ] || { echo "::warning::TAP_DEPLOY_KEY is not set; put the release's splashdown.rb in the tap by hand."; exit 0; }
