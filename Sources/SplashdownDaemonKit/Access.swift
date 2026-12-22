@@ -16,28 +16,55 @@ public struct PeerInfo: Equatable, Sendable {
     public var claimedSession: ID?
     /// Whether the running code has a valid signature that satisfies this service's own signer.
     public var signatureAccepted: Bool
+    /// Which run of a program in that process this is: a process that starts another program (exec)
+    /// keeps its pid and gets a new version.
+    public var version: Int32
+    /// Its standard input, output or error is a socket, which whoever started it may hold too.
+    public var socketStandardIO: Bool
 
-    public init(pid: pid_t, executable: String?, lineage: [pid_t], sid: pid_t, claimedSession: ID?, signatureAccepted: Bool) {
+    public init(pid: pid_t, executable: String?, lineage: [pid_t], sid: pid_t, claimedSession: ID?, signatureAccepted: Bool,
+                version: Int32 = 0, socketStandardIO: Bool = false) {
         self.pid = pid
         self.executable = executable
         self.lineage = lineage
         self.sid = sid
         self.claimedSession = claimedSession
         self.signatureAccepted = signatureAccepted
+        self.version = version
+        self.socketStandardIO = socketStandardIO
+    }
+
+    /// A process and the program run in it.
+    struct Identity: Equatable {
+        var pid: pid_t
+        var version: Int32
+    }
+    var identity: Identity { Identity(pid: pid, version: version) }
+
+    /// The process that last used the other end of the connection, which need not be the one that
+    /// connected: a descriptor can be shared. nil once the other end is closed.
+    static func token(of fd: Int32) -> audit_token_t? {
+        var token = audit_token_t()
+        var length = socklen_t(MemoryLayout<audit_token_t>.size)
+        return getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &length) == 0 ? token : nil
+    }
+
+    static func identity(of fd: Int32) -> Identity? {
+        token(of: fd).map { Identity(pid: audit_token_to_pid($0), version: audit_token_to_pidversion($0)) }
     }
 
     /// Reads what the kernel knows about the process connected on `fd`.
     static func of(socket fd: Int32) -> PeerInfo? {
-        var pid: pid_t = 0
-        var length = socklen_t(MemoryLayout<pid_t>.size)
-        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &length) == 0, pid > 0 else { return nil }
-        var token = audit_token_t()
-        var tokenLength = socklen_t(MemoryLayout<audit_token_t>.size)
-        let haveToken = getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &tokenLength) == 0
+        guard let token = token(of: fd) else { return nil }
+        let pid = audit_token_to_pid(token)
+        guard pid > 0 else { return nil }
         let executable = ProcInfo.executablePath(pid).map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
+        // The signature last: it holds only for this very run of the program, so what was read before
+        // it by pid alone was about the same one.
         return PeerInfo(pid: pid, executable: executable, lineage: ProcInfo.lineage(pid), sid: getsid(pid),
                         claimedSession: ProcInfo.environment(pid)["SPLASHDOWN_SESSION_ID"],
-                        signatureAccepted: haveToken && CodeIdentity.accepts(auditToken: token))
+                        signatureAccepted: CodeIdentity.accepts(auditToken: token),
+                        version: audit_token_to_pidversion(token), socketStandardIO: ProcInfo.hasSocketStandardIO(pid))
     }
 }
 
@@ -99,7 +126,7 @@ extension SessionHost {
         if let claimed = peer.claimedSession, live[claimed] != nil { return .restricted }
         guard let executable = peer.executable else { return .restricted }
         let url = URL(fileURLWithPath: executable)
-        if url.lastPathComponent == "Splashdown", peer.signatureAccepted, trustedFolders.contains(url.deletingLastPathComponent().path) {
+        if url.lastPathComponent == "Splashdown", peer.signatureAccepted, !peer.socketStandardIO, trustedFolders.contains(url.deletingLastPathComponent().path) {
             return .owner
         }
         return .tool
@@ -109,7 +136,7 @@ extension SessionHost {
     func permits(_ message: ClientMessage, role: ClientRole, peer: PeerInfo?) -> Bool {
         if role == .owner { return true }
         switch message {
-        case .hello, .ping:
+        case .hello, .ping, .proof:
             return true
         case .notify(let sessionID, _, _):
             guard let sessionID else { return true }
@@ -124,12 +151,94 @@ extension SessionHost {
         case .shutdown:
             return role == .tool
         case .handoff(let ctlPath):
-            // `splashdownctl reload` hands over to itself; any other program needs the app.
-            guard role == .tool, let own = peer?.executable else { return false }
+            // `splashdownctl reload` hands over to itself, and only the one installed with this service:
+            // the program named here gets every session and secret.
+            guard role == .tool, let peer, peer.signatureAccepted, let own = peer.executable else { return false }
+            let program = URL(fileURLWithPath: own)
+            guard program.lastPathComponent == "splashdownctl", trustedFolders.contains(program.deletingLastPathComponent().path) else { return false }
             return URL(fileURLWithPath: ctlPath).resolvingSymlinksInPath().path == own
         default:
             return false
         }
+    }
+}
+
+/// The app's place on a connection has to be proven, not only looked up. A process can connect, share
+/// the connection with another and then become the Splashdown program (exec): what the kernel reports is
+/// then Splashdown, while the other process writes. So a connection that looks like the app's gets a random
+/// question. Only after the answer, last touched by that same run of the program, may it do more than
+/// other programs; Splashdown itself never answers on a connection it did not open.
+struct UnprovenOwner {
+    var question: String
+    /// What it asked for in the meantime, handled in order once it is settled what it may do.
+    var held: [Frame] = []
+}
+
+extension SessionHost {
+    /// How long the answer may take. The app answers at once, off its main thread.
+    static let proofTime: TimeInterval = 5
+    static let maxHeld = 2_000
+
+    /// Owners known only from what the kernel says about their program have to prove it.
+    func mustProve(_ peer: PeerInfo?) -> Bool {
+        guard let peer else { return false }
+        return peer.pid != getpid() && (trustedParent == nil || peer.pid != trustedParent)
+    }
+
+    func askForProof(_ client: HostClient) {
+        let key = ObjectIdentifier(client)
+        let question = (0..<4).map { _ in String(UInt64.random(in: .min ... .max), radix: 16) }.joined(separator: "-")
+        unproven[key] = UnprovenOwner(question: question)
+        client.deliver(.message(ServerMessage.challenge(question)))
+        queue.asyncAfter(deadline: .now() + SessionHost.proofTime) { [weak self, weak client] in
+            guard let self, let client, self.unproven[ObjectIdentifier(client)]?.question == question else { return }
+            self.settle(client, as: .tool)
+        }
+    }
+
+    /// Who was last heard on the client's connection, told right after each read and before what was
+    /// read is handled. nil when the other end has closed.
+    func heard(_ identity: PeerInfo.Identity?, on client: HostClient, look: () -> PeerInfo?) {
+        let key = ObjectIdentifier(client)
+        speaker[key] = identity
+        guard let identity, let peer = peers[key], peer.identity != identity else { return }
+        // Another process, or another program in the same one, uses the connection now. It keeps what
+        // it could do only when it could have had the same by connecting itself.
+        let now = look()
+        peers[key] = now
+        let before = roles[key] ?? .restricted
+        let same = before != .owner && unproven[key] == nil && now.map { role(for: $0) } == before
+        if !same {
+            SessionHost.note("a connection of \(before.label) (pid \(peer.pid)) was used by another program (pid \(identity.pid)); it may only report from now on")
+            settle(client, as: .restricted)
+        }
+    }
+
+    /// Takes care of a frame from a client that has not proven to be the app yet. False: handle it as usual.
+    func holdUntilProven(_ frame: Frame, from client: HostClient) -> Bool {
+        let key = ObjectIdentifier(client)
+        guard let waiting = unproven[key] else { return false }
+        let message = frame.decode(ClientMessage.self)
+        if case .proof(let answer) = message {
+            let peer = peers[key]
+            settle(client, as: answer == waiting.question && peer != nil && speaker[key] == peer?.identity ? .owner : .tool)
+            return true
+        }
+        if waiting.held.isEmpty {
+            // Anyone may say hello, and an answer to it must not wait.
+            if case .hello = message { return false }
+            if case .ping = message { return false }
+        }
+        unproven[key]?.held.append(frame)
+        if waiting.held.count >= SessionHost.maxHeld { settle(client, as: .tool) }
+        return true
+    }
+
+    private func settle(_ client: HostClient, as role: ClientRole) {
+        let key = ObjectIdentifier(client)
+        let held = unproven.removeValue(forKey: key)?.held ?? []
+        roles[key] = role
+        for frame in held { handle(frame, from: client) }
     }
 }
 

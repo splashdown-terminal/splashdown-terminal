@@ -80,8 +80,13 @@ public enum TerminalLinks {
         let program = (foregroundProcess as NSString).lastPathComponent.lowercased()
         if ["ssh", "mosh", "mosh-client", "telnet", "et", "sshpass", "autossh"].contains(program) { return true }
         guard let shellDirectory, let host = URL(string: shellDirectory)?.host?.lowercased(), !host.isEmpty else { return false }
+        return !isThisMac(host, localHost: localHost)
+    }
+
+    /// Whether the computer named in a "file://" address is this one. No name means this one.
+    public static func isThisMac(_ host: String, localHost: String = localHostName()) -> Bool {
         func short(_ name: String) -> String { String(name.lowercased().split(separator: ".").first ?? "") }
-        return host != "localhost" && short(host) != short(localHost)
+        return host.isEmpty || host.lowercased() == "localhost" || short(host) == short(localHost)
     }
 
     /// The name the shell also uses for this Mac. `ProcessInfo.hostName` can ask the network and give another name.

@@ -21,6 +21,8 @@ public enum UnixSocket {
         guard var addr = address(path) else { return nil }
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
+        // Not for the programs this one starts: the connection is this process's alone.
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         var one: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
         let ok = withUnsafePointer(to: &addr) {
@@ -220,6 +222,8 @@ public final class DaemonServer {
     /// With a `handoff` from the service this process replaced, its socket and sessions are taken over.
     public func start(adopting handoff: Handoff? = nil) throws {
         let path = host.paths.socket
+        // Read while the program on disk is still the one that runs.
+        _ = CodeIdentity.ownTeam
         let fd: Int32
         if let inherited = handoff?.listenFD, UnixSocket.isBound(inherited, to: path) {
             fd = inherited
@@ -264,6 +268,7 @@ public final class DaemonServer {
     func accept() {
         let fd = Darwin.accept(listenFD, nil, nil)
         guard fd >= 0 else { return }
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         var one: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
         let client = SocketClient(fd: fd)
@@ -288,6 +293,7 @@ public final class DaemonServer {
                 self.drop(client)
                 return
             }
+            self.host.heard(PeerInfo.identity(of: fd), on: client) { PeerInfo.of(socket: fd) }
             for frame in client.decoder.append(Data(buffer[0..<n])) { self.host.handle(frame, from: client) }
             if client.decoder.failed { self.drop(client) }
         }
@@ -393,7 +399,14 @@ public final class DaemonClient {
             if !wasClosed { callbackQueue.async { [weak self] in self?.onDisconnect?() } }
             return
         }
-        let frames = decoder.append(Data(buffer[0..<n]))
+        var frames = decoder.append(Data(buffer[0..<n]))
+        // Answered here and at once: the callback queue may be busy (the app's main thread).
+        frames.removeAll { frame in
+            guard case .json(let data) = frame, data.starts(with: Data(#"{"challenge""#.utf8)),
+                  case .challenge(let question)? = frame.decode(ServerMessage.self) else { return false }
+            send(.proof(question))
+            return true
+        }
         guard !frames.isEmpty else { return }
         callbackQueue.async { [weak self] in
             guard let self else { return }
@@ -433,6 +446,7 @@ public final class DaemonClient {
             case .secretValue(let request, let value): take(&secretCallbacks, request)?(value)
             case .secretEnv(let request, let values): take(&secretEnvCallbacks, request)?(values)
             case .workflowDays(let request, let days, let problem): take(&workflowCallbacks, request)?(days, problem)
+            case .challenge: break // answered as it was read
             case .error(let text): onError?(text)
             }
         case .input: break

@@ -150,6 +150,58 @@ import Testing
         _ = await third.wait("service stopped") { kill(servicePID, 0) != 0 || waitpid(servicePID, nil, WNOHANG) == servicePID }
     }
 
+    /// What install.sh, Homebrew and update-local.sh do: the whole folder is swapped under the running service,
+    /// then the new `splashdownctl` is asked to reload.
+    @Test func theInstalledToolReloadsTheServiceAfterItsFolderWasReplaced() async throws {
+        let home = URL(fileURLWithPath: "/tmp/bfr-\(UUID().uuidString.prefix(8))"), fm = FileManager.default
+        let bin = home.appendingPathComponent("bin"), other = home.appendingPathComponent("other")
+        let ctl = bin.appendingPathComponent("splashdownctl"), stranger = other.appendingPathComponent("splashdownctl")
+        for folder in [bin, other, home.appendingPathComponent("userhome")] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        defer { try? fm.removeItem(at: home) }
+        for file in [ctl, stranger] { try fm.copyItem(atPath: Harness.ctlPath, toPath: file.path) }
+        let paths = SplashdownPaths(home: home.appendingPathComponent("state"))
+        let environment = ["HOME": home.appendingPathComponent("userhome").path, "PATH": "/usr/bin:/bin", "SPLASHDOWN_HOME": paths.home.path,
+                           "SPLASHDOWN_SECRETS_FILE": home.appendingPathComponent("secrets.json").path, "SPLASHDOWN_EXIT_WITH_PID": String(getpid())]
+        let service = Process()
+        service.executableURL = ctl
+        service.arguments = ["daemon"]
+        service.environment = environment
+        service.standardOutput = FileHandle.nullDevice
+        service.standardError = FileHandle.nullDevice
+        try service.run()
+        let pid = service.processIdentifier
+        defer { kill(pid, SIGTERM) }
+        for _ in 0..<500 { if let fd = UnixSocket.connect(paths.socket) { close(fd); break } else { usleep(20_000) } }
+
+        // Swapped as the installer does it, and the old one gone.
+        let new = home.appendingPathComponent("bin.new"), old = home.appendingPathComponent("bin.old")
+        try fm.createDirectory(at: new, withIntermediateDirectories: true)
+        try fm.copyItem(atPath: Harness.ctlPath, toPath: new.appendingPathComponent("splashdownctl").path)
+        try fm.moveItem(at: bin, to: old)
+        try fm.moveItem(at: new, to: bin)
+        try fm.removeItem(at: old)
+        let build = try #require(BuildIdentity.of(path: ctl.path))
+
+        // The same tool from another folder may not have the sessions handed to it.
+        #expect(try AccessTests.run(stranger.path, ["reload"], env: environment).status != 0)
+        #expect(try AccessTests.run(stranger.path, ["reload", ctl.path], env: environment).status != 0)
+        let link = home.appendingPathComponent("link")
+        try fm.createSymbolicLink(at: link, withDestinationURL: ctl)
+        #expect(try AccessTests.run(link.path, ["reload"], env: environment).status == 0)
+
+        final class Seen: @unchecked Sendable { let lock = NSLock(); var build: String? }
+        let seen = Seen()
+        let client = try #require(DaemonClient(socketPath: paths.socket, callbackQueue: DispatchQueue(label: "reload.client")))
+        client.onWelcomeBuild = { _, running in seen.lock.withLock { seen.build = running } }
+        client.start(clientName: "test")
+        for _ in 0..<500 where seen.lock.withLock({ seen.build == nil }) { usleep(20_000) }
+        #expect(seen.lock.withLock { seen.build } == build)
+        #expect(kill(pid, 0) == 0) // the same process, now the new program
+        client.send(.shutdown(killSessions: true))
+        client.flush()
+        service.waitForExit()
+    }
+
     @Test func aHandoverToNothingLeavesTheServiceRunning() async throws {
         let h = try Harness()
         defer { h.cleanup() }

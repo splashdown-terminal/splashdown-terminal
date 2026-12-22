@@ -8,6 +8,19 @@ import Foundation
 /// session but is not running under it to status reports, which leaves the app connected with every
 /// terminal empty. The app therefore starts itself again without these before doing anything else.
 public enum LaunchEnvironment {
+    /// Standard input, output and error that are sockets are replaced with /dev/null: whoever started
+    /// the app can hold the other half, or the same one, and the service trusts no program like that.
+    public static func dropSocketStandardIO() {
+        for fd in Int32(0)...2 {
+            var info = stat()
+            guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFSOCK else { continue }
+            let null = open("/dev/null", O_RDWR)
+            guard null >= 0 else { continue }
+            dup2(null, fd)
+            close(null)
+        }
+    }
+
     public static let sessionKeys = ["SPLASHDOWN_SESSION_ID", "SPLASHDOWN_SOCKET"]
 
     /// The environment to start again with, or nil when this one is fine as it is.

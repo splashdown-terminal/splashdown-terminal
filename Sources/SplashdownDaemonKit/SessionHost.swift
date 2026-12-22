@@ -153,6 +153,10 @@ public final class SessionHost {
     /// What each client may do, decided when it connected, and who it is.
     var roles: [ObjectIdentifier: ClientRole] = [:]
     var peers: [ObjectIdentifier: PeerInfo] = [:]
+    /// Clients that look like the app and have not answered yet (see `UnprovenOwner`).
+    var unproven: [ObjectIdentifier: UnprovenOwner] = [:]
+    /// Who last used each connection from the other end.
+    var speaker: [ObjectIdentifier: PeerInfo.Identity] = [:]
     var runtimeState: RuntimeState
     var settings: Settings {
         didSet {
@@ -254,6 +258,7 @@ public final class SessionHost {
     public init(paths: SplashdownPaths, ctlPath: String, environment: [String: String] = ProcessInfo.processInfo.environment,
                 secretStore: SecretStore? = nil, workflowKeys: SecretStore? = nil) {
         self.paths = paths
+        GitApprovals.shared.keep(in: paths.gitApprovalsFile)
         self.trustedParent = SessionHost.trustedParent(paths: paths)
         self.ctlPath = ctlPath
         self.baseEnvironment = environment
@@ -338,8 +343,13 @@ public final class SessionHost {
     public func addClient(_ client: HostClient, peer: PeerInfo? = nil) {
         let key = ObjectIdentifier(client)
         clients[key] = client
-        roles[key] = role(for: peer)
+        let role = role(for: peer)
         peers[key] = peer
+        roles[key] = role
+        if role == .owner, mustProve(peer) {
+            roles[key] = .tool
+            askForProof(client)
+        }
     }
 
     public func removeClient(_ client: HostClient) {
@@ -348,6 +358,8 @@ public final class SessionHost {
         focus[key] = nil
         roles[key] = nil
         peers[key] = nil
+        unproven[key] = nil
+        speaker[key] = nil
         takesChanges[key] = nil
         for (_, session) in live { session.subscribers[key] = nil }
     }
@@ -426,6 +438,7 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
     // MARK: Messages
 
     public func handle(_ frame: Frame, from client: HostClient) {
+        if holdUntilProven(frame, from: client) { return }
         switch frame {
         case .input(let session, let data):
             // Typing into a session is for the app alone.
@@ -598,6 +611,8 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
             // Returns only when the replacement could not be started; this service then carries on.
             let problem = handOff(to: ctlPath)
             client.deliver(.message(ServerMessage.error("Could not hand over to \(ctlPath): \(problem)")))
+        case .proof:
+            break // nothing was asked, or it came too late
         case .ping(let request):
             client.deliver(.message(ServerMessage.pong(request: request)))
         case .workflowDays(let request):
@@ -1305,7 +1320,8 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
     static func path(fromOSC7 value: String) -> String? {
         if value.hasPrefix("file://") {
             let rest = value.dropFirst(7)
-            guard let slash = rest.firstIndex(of: "/") else { return nil }
+            // A folder on another computer (a shell over ssh) says nothing about this one's.
+            guard let slash = rest.firstIndex(of: "/"), TerminalLinks.isThisMac(String(rest[..<slash])) else { return nil }
             return String(rest[slash...]).removingPercentEncoding
         }
         return value.hasPrefix("/") ? value : nil

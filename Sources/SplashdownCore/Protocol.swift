@@ -46,6 +46,8 @@ public enum ClientMessage: Codable, Equatable, Sendable {
     case ping(request: Int)
     /// What was counted for "Improve my workflow", opened with the key in the Keychain. For the app alone.
     case workflowDays(request: Int)
+    /// The answer to `ServerMessage.challenge`: the same text.
+    case proof(String)
 
     // A context was called a realm when this format was set; the old names stay on the wire so an
     // app and a service from either side of the rename still understand each other.
@@ -53,7 +55,7 @@ public enum ClientMessage: Codable, Equatable, Sendable {
         case hello, reorder, putContext = "putRealm", deleteContext = "deleteRealm", setActiveContext = "setActiveRealm"
         case putSession, deleteSession, restartSession, stopSession, attach, detach, resize, focus
         case putAliases, putEnv, putTodos, putSecrets, setSecretValue, secretValue, secretEnv, statusLine
-        case dismissAction, dismissAllActions, hook, notify, screenText, searchOutput, shutdown, handoff, ping, workflowDays
+        case dismissAction, dismissAllActions, hook, notify, screenText, searchOutput, shutdown, handoff, ping, workflowDays, proof
     }
 
     enum ReorderCodingKeys: String, CodingKey { case sessions, contexts = "realms" }
@@ -89,6 +91,9 @@ public enum ServerMessage: Codable, Equatable, Sendable {
     case secretEnv(request: Int, values: [String: String])
     /// `problem` says why there are none when the counts could not be opened.
     case workflowDays(request: Int, days: [WorkflowSessionDay], problem: String?)
+    /// To a client that looks like the app: it has to answer with `proof` before it is treated as the
+    /// app. Clients from before this do not know the message and skip it.
+    case challenge(String)
     case error(String)
 }
 

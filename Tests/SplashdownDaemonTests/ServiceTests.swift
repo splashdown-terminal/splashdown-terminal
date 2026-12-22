@@ -145,7 +145,10 @@ import Testing
         #expect(SessionHost.detectPort(["listening on [::]:9229"]) == 9229)
         #expect(SessionHost.detectPort(["localhost:99999", "localhost:7"]) == nil)
         #expect(SessionHost.detectPort([]) == nil)
-        #expect(SessionHost.path(fromOSC7: "file://host/Users/me/my%20repo") == "/Users/me/my repo")
+        #expect(SessionHost.path(fromOSC7: "file://\(TerminalLinks.localHostName())/Users/me/my%20repo") == "/Users/me/my repo")
+        #expect(SessionHost.path(fromOSC7: "file:///Users/me") == "/Users/me" && SessionHost.path(fromOSC7: "file://localhost/Users/me") == "/Users/me")
+        // A shell on another computer names a folder there, not here.
+        #expect(SessionHost.path(fromOSC7: "file://some-other-computer/Users/me") == nil)
         #expect(SessionHost.path(fromOSC7: "/plain/path") == "/plain/path")
         #expect(SessionHost.path(fromOSC7: "file://hostonly") == nil)
         #expect(SessionHost.path(fromOSC7: "relative") == nil)

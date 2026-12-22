@@ -68,6 +68,16 @@ public enum ProcInfo {
         return result
     }
 
+    /// Whether standard input, output or error of a process is a socket. True when that cannot be read.
+    public static func hasSocketStandardIO(_ pid: pid_t) -> Bool {
+        let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+        guard size > 0 else { return true }
+        var list = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(size) / MemoryLayout<proc_fdinfo>.stride + 64)
+        let used = list.withUnsafeMutableBytes { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, $0.baseAddress, Int32($0.count)) }
+        guard used > 0 else { return true }
+        return list.prefix(Int(used) / MemoryLayout<proc_fdinfo>.stride).contains { (0...2).contains($0.proc_fd) && $0.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) }
+    }
+
     public static func parent(_ pid: pid_t) -> pid_t? {
         var info = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
