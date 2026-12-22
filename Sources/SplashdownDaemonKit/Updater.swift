@@ -15,6 +15,7 @@ public enum Updater {
         static var gh: String? {
             ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"].first { FileManager.default.isExecutableFile(atPath: $0) }
         }
+        /// Always given "-q" first: ~/.curlrc has no say in what is fetched and where it goes.
         static let curl = "/usr/bin/curl"
         static let hdiutil = "/usr/bin/hdiutil"
         static let ditto = "/usr/bin/ditto"
@@ -158,7 +159,7 @@ public enum Updater {
         if viaGitHubCLI {
             try sh([Tool.gh ?? "/opt/homebrew/bin/gh", "release", "download", release.tag, "-R", repository, "-p", release.diskImageName, "-O", image.path], in: nil, env: env)
         } else {
-            try sh([Tool.curl, "-fsSL", "-o", image.path, release.diskImageURL], in: nil, env: env)
+            try sh([Tool.curl, "-q", "-fsSL", "-o", image.path, release.diskImageURL], in: nil, env: env)
         }
         let published: String?
         if viaGitHubCLI {
@@ -201,11 +202,14 @@ public enum Updater {
         // comes from the same place as the download and says nothing about who made it. This is the very
         // copy that is put in place, and a check that cannot be made counts as a no.
         let wanted = requirementOverride(environment: env, replacing: bundle) ?? releaseRequirement
-        guard isSigned(staged, as: wanted, env: env) else {
+        guard isSigned(staged, as: "identifier \"io.github.splashdown-terminal.splashdown\" and \(wanted)", env: env) else {
             throw Failure("the download is not signed by Splashdown's developer, so it was not installed")
         }
 
-        // Swap: the running copy moves aside, the new one takes its place.
+        // Swap: the two change places in one step where the disk can do that, so there is an app at every moment.
+        // What is then in the staged place is the old copy, removed on the way out.
+        if renamex_np(staged.path, bundle.path, UInt32(RENAME_SWAP)) == 0 { return .installed(release.version) }
+        // Otherwise the running copy moves aside and the new one takes its place.
         let aside = folder.appendingPathComponent(".\(bundle.deletingPathExtension().lastPathComponent)-old-\(UUID().uuidString.prefix(8)).app")
         try fm.moveItem(at: bundle, to: aside)
         do {
@@ -248,7 +252,7 @@ public enum Updater {
     /// Contents of a local file or a web address.
     static func fetch(_ address: String, env: [String: String]) throws -> Data {
         if address.hasPrefix("/") { return try Data(contentsOf: URL(fileURLWithPath: address)) }
-        return Data(try sh([Tool.curl, "-fsSL", "-H", "Accept: application/vnd.github+json", address], in: nil, env: env).utf8)
+        return Data(try sh([Tool.curl, "-q", "-fsSL", "-H", "Accept: application/vnd.github+json", address], in: nil, env: env).utf8)
     }
 
     /// Runs a program (an absolute path, or a name found on PATH) and returns what it printed

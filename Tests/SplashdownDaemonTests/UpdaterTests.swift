@@ -116,6 +116,33 @@ import Testing
         #expect(try FileManager.default.contentsOfDirectory(atPath: apps.path) == ["Splashdown.app"])
     }
 
+    @Test func theInstallScriptRefusesALinkAndAnOlderVersionAndRecoversAnInterruptedRun() throws {
+        let dir = URL(fileURLWithPath: "/tmp/bf-ins-\(UUID().uuidString.prefix(8))"), fm = FileManager.default
+        defer { try? fm.removeItem(at: dir) }
+        let apps = dir.appendingPathComponent("Applications"), image = dir.appendingPathComponent("image")
+        let installed = try Self.app(version: "2.0.0", in: apps), old = try Self.app(version: "1.9.0", in: image)
+        let link = dir.appendingPathComponent("link.app")
+        try fm.createSymbolicLink(at: link, withDestinationURL: installed)
+        func place(_ app: URL) -> (status: Int32, output: String) {
+            Self.run(["/bin/bash", "-c", "source ./install.sh; REQUIREMENT='!anchor apple'; place_app '\(app.path)' '\(apps.path)'"])
+        }
+        #expect(place(link).status != 0)
+        #expect(Self.version(installed) == "2.0.0")
+        let older = place(old)
+        #expect(older.status != 0 && older.output.contains("is newer than the download"), "\(older.output)")
+        #expect(Self.version(installed) == "2.0.0")
+        // Stopped between the two moves: the old app is the only one there is.
+        try fm.moveItem(at: installed, to: apps.appendingPathComponent(".Splashdown.app.old"))
+        #expect(place(link).status != 0)
+        #expect(Self.version(installed) == "2.0.0")
+        // Another program of the same signer is not Splashdown.
+        let program = image.appendingPathComponent("Splashdown.app").path
+        #expect(Self.run(["/usr/bin/codesign", "--force", "--sign", "-", "--identifier", "another.program", program]).status == 0)
+        try fm.removeItem(at: installed)
+        #expect(place(old).output.contains("not signed by Splashdown's developer"))
+        #expect(!fm.fileExists(atPath: installed.path))
+    }
+
     /// Which identity a build of a checkout gets, with stand-ins for the keychain and the running service.
     @Test func aLocalBuildUsesTheDeveloperIDWhenThisMacHasIt() throws {
         let dir = URL(fileURLWithPath: "/tmp/bf-id-\(UUID().uuidString.prefix(8))")

@@ -66,8 +66,8 @@ restarted: the background service swaps itself for the new version in the same
 process, so every shell, agent and service keeps running with its scrollback, and the
 window reopens onto them. `splashdownctl reload` does the service half on its own.
 
-A copy run from a source checkout (`dist/Splashdown.app` or `.build/…`) rebuilds from
-that checkout instead of downloading. `scripts/update-local.sh` builds a checkout and puts it in
+A copy run from a source checkout (`dist/Splashdown.app` or `.build/…`) pulls
+that checkout's branch (when nothing is edited there) and rebuilds from it. `scripts/update-local.sh` builds a checkout and puts it in
 place of the installed app, with the sessions kept. Local builds need no Developer ID; one from the project's team is
 used when the Mac has it. After an update made outside the app (Homebrew, `install.sh`), quit the window and open it
 again. A service started by a copy from before this feature cannot hand over; the

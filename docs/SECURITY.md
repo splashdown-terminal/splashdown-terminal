@@ -67,11 +67,12 @@ privacy permissions or Keychain access. Releases are signed with a Developer ID 
 
 **A download is installed only when it is signed with the Developer ID of Splashdown's team** (27S8VA45ZG),
 whatever signs the copy it replaces, and on top of matching its published checksum. The app's updater and `install.sh`
-check the very copy they put in place, and refuse when the check cannot be made. They leave a quarantine mark alone, so
-Gatekeeper has its say too. Homebrew checks the checksum in the cask, and Gatekeeper the notarisation.
+check the very copy they put in place, and refuse when the check cannot be made. They leave a quarantine mark alone,
+but downloads made this way normally have none, so Gatekeeper does not look at them: the signature is the check. Homebrew checks the checksum in the cask, and Gatekeeper the notarisation.
 
-Local builds (`scripts/build-app.sh`, `scripts/update-local.sh`, Update Splashdown in a copy run from a checkout)
-download nothing and need none of this. They are signed with the team's Developer ID when this Mac has it, else ad-hoc;
+Local builds (`scripts/build-app.sh`, `scripts/update-local.sh`) download nothing and need none of this. Update Splashdown in a
+copy run from a checkout first pulls the checkout's branch when nothing is being edited there, and then builds and signs
+what came: it trusts whoever can push to that branch. They are signed with the team's Developer ID when this Mac has it, else ad-hoc;
 `CODESIGN_IDENTITY` decides otherwise. A service signed by a team accepts only an app of that team, so the
 scripts stop before an ad-hoc build replaces a signed copy whose service is running.
 

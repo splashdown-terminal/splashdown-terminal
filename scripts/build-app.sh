@@ -82,7 +82,7 @@ sign() {
   codesign "${SIGN[@]}" "$1" >/dev/null && return
   echo "Could not sign the app; nothing was replaced." >&2
   if [ "$IDENTITY" != - ]; then
-    echo "If macOS asks whether codesign may use the key, choose Always Allow. CODESIGN_IDENTITY=- builds without the certificate." >&2
+    echo "If macOS asks whether codesign may use the key, allow it. CODESIGN_IDENTITY=- builds without the certificate." >&2
   fi
   exit 1
 }

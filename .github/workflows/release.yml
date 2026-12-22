@@ -100,7 +100,8 @@ jobs:
         run: |
           # Runs the tests; when they take far too long, says where they stand before giving up.
           swift build --build-tests 2>&1 | tail -3
-          swift test --skip-build --filter SplashdownCoreTests > test.log 2>&1 &
+          [ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
+          swift test --skip-build --filter "SplashdownCoreTests|UpdaterTests" > test.log 2>&1 &
           pid=$!
           for i in $(seq 1 150); do kill -0 $pid 2>/dev/null || break; sleep 1; done
           if kill -0 $pid 2>/dev/null; then
@@ -116,6 +117,10 @@ jobs:
           fi
           code=0; wait $pid || code=$?
           grep -E "Test run with|✘" test.log | head -30 || true
+          # A filter that matches nothing passes too.
+          for part in theRequirementIsOneCodesignReadsAndTheInstallerAsksTheSame aProgramInTheSettingsWaitsForTheUser; do
+            grep -q "Test $part.* passed" test.log || { echo "::error::$part did not pass, or did not run"; code=1; }
+          done
           if [ $code -ne 0 ]; then
             grep -E "Test .* started" test.log | sed -E 's/.*Test (.*) started.*/\1/' | sort -u > started.txt || true
             grep -E "(passed|failed) after" test.log | sed -E 's/.*Test (.*) (passed|failed) after.*/\1/' | sort -u > finished.txt || true

@@ -66,7 +66,12 @@ fi
 if [ -n "$STAGED" ]; then
   OLD="$(dirname "$TARGET")/.Splashdown-old-$$.app"
   [ -d "$TARGET" ] && mv "$TARGET" "$OLD"
-  mv "$STAGED" "$TARGET"
+  if ! mv "$STAGED" "$TARGET"; then
+    [ -d "$OLD" ] && mv "$OLD" "$TARGET"
+    rm -f "$HOME_DIR/update-pending"
+    echo "Could not move the new build into place; the previous version was kept. Open Splashdown again." >&2
+    exit 1
+  fi
   rm -rf "$OLD"
 fi
 

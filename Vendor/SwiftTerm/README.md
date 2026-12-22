@@ -1,7 +1,8 @@
 # SwiftTerm, vendored
 
-SwiftTerm 1.99.3 (https://github.com/migueldeicaza/SwiftTerm, tag `v1.99.3`, MIT, see `LICENSE`)
+SwiftTerm 1.99.3 (https://github.com/migueldeicaza/SwiftTerm, tag `v1.99.3`, commit `282c3c3a932b55c129628876b70f37d993af1615`, MIT, see `LICENSE`)
 with Splashdown's changes, applied in this order:
+- `../../patches/swiftterm-1.99.3-capture.patch`: draws one frame on request, for pictures of a covered window.
 - `../../patches/swiftterm-1.99.3-frames.patch`: drawing fewer frames, with tests (2026-11-26).
 - `../../patches/swiftterm-1.99.3-hidden-surfaces.patch`: a terminal out of every window gives back its
   Metal drawables (2026-11-28).
