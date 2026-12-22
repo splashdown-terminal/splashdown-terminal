@@ -8,6 +8,8 @@ if [ -n "${NOTARY_KEY:-}" ] && [ "${CODESIGN_IDENTITY:--}" = - ]; then
   echo "NOTARY_KEY is set but CODESIGN_IDENTITY is not: only a Developer ID signature can be notarised." >&2
   exit 1
 fi
+# Named outright, so a release is never signed by whatever identity this Mac happens to have.
+export CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
 scripts/build-app.sh release
 # The app gets a ticket of its own: it is copied out of the image, which leaves the image's behind.
 if [ -n "${NOTARY_KEY:-}" ]; then scripts/notarize.sh dist/Splashdown.app; fi
@@ -19,7 +21,7 @@ DMG="dist/Splashdown-$VERSION.dmg"
 rm -f "$DMG"
 hdiutil create -volname "Splashdown $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
 rm -rf "$STAGE"
-if [ "${CODESIGN_IDENTITY:--}" != - ]; then codesign --force --timestamp --sign "$CODESIGN_IDENTITY" "$DMG"; fi
+if [ "$CODESIGN_IDENTITY" != - ]; then codesign --force --timestamp --sign "$CODESIGN_IDENTITY" "$DMG"; fi
 if [ -n "${NOTARY_KEY:-}" ]; then scripts/notarize.sh "$DMG"; fi
 # Last, because signing and stapling change the image.
 # A bare file name, so `shasum -c` works next to the downloaded image.

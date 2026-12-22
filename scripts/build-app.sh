@@ -1,7 +1,11 @@
 #!/bin/bash
 # Builds dist/Splashdown.app from the Swift package. Usage: scripts/build-app.sh [debug|release]
+# Signs with the project's Developer ID when this Mac has it, otherwise ad-hoc; CODESIGN_IDENTITY names
+# another identity ("-" for ad-hoc).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Asked first: it stops here when the result could not take the place of what is there.
+IDENTITY="$(scripts/signing-identity.sh dist/Splashdown.app)"
 CONFIG="${1:-release}"
 VERSION="$(sed -n 's/.*static let current = "\(.*\)".*/\1/p' Sources/SplashdownDaemonKit/SessionHost.swift)"
 [ -n "$VERSION" ] || { echo "Could not read SplashdownVersion.current from Sources/SplashdownDaemonKit/SessionHost.swift" >&2; exit 1; }
@@ -13,8 +17,10 @@ if [ "$UNIVERSAL" = 1 ]; then ARCH_FLAGS=(--arch arm64 --arch x86_64); fi
 swift build -c "$CONFIG" ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} --product Splashdown
 swift build -c "$CONFIG" ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} --product splashdownctl
 BIN="$(swift build -c "$CONFIG" ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} --show-bin-path)"
-APP="dist/Splashdown.app"
-rm -rf "$APP"
+# Put together beside the finished app, which stays as it is until the new one is signed.
+WORK="dist/.building-$$"
+trap 'rm -rf "$WORK"' EXIT
+APP="$WORK/Splashdown.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/Splashdown" "$APP/Contents/MacOS/Splashdown"
 cp "$BIN/splashdownctl" "$APP/Contents/MacOS/splashdownctl"
@@ -67,9 +73,22 @@ PLIST
 # borrow what macOS has allowed it (microphone, Keychain, the folders granted to the terminal).
 # The service checks the app's signature before it trusts it with everything.
 ENTITLEMENTS=packaging/Splashdown.entitlements
-SIGN=(--force --options runtime --entitlements "$ENTITLEMENTS" --sign "${CODESIGN_IDENTITY:--}")
-# Notarisation needs Apple's timestamp; an ad-hoc signature cannot have one.
-if [ "${CODESIGN_IDENTITY:--}" != - ]; then SIGN+=(--timestamp); fi
-codesign "${SIGN[@]}" "$APP/Contents/MacOS/splashdownctl" >/dev/null
-codesign "${SIGN[@]}" "$APP" >/dev/null
-echo "$APP ($VERSION, $CONFIG)"
+SIGN=(--force --options runtime --entitlements "$ENTITLEMENTS" --sign "$IDENTITY")
+if [ "$IDENTITY" != - ]; then
+  # Notarisation needs Apple's timestamp. A build that stays on this Mac does not, and works offline.
+  if [ -n "${CODESIGN_IDENTITY:-}" ]; then SIGN+=(--timestamp); else SIGN+=(--timestamp=none); fi
+fi
+sign() {
+  codesign "${SIGN[@]}" "$1" >/dev/null && return
+  echo "Could not sign the app; nothing was replaced." >&2
+  if [ "$IDENTITY" != - ]; then
+    echo "If macOS asks whether codesign may use the key, choose Always Allow. CODESIGN_IDENTITY=- builds without the certificate." >&2
+  fi
+  exit 1
+}
+sign "$APP/Contents/MacOS/splashdownctl"
+sign "$APP"
+rm -rf dist/Splashdown.app
+mv "$APP" dist/Splashdown.app
+if [ "$IDENTITY" = - ]; then SIGNED="ad-hoc signed"; else SIGNED="signed with $IDENTITY"; fi
+echo "dist/Splashdown.app ($VERSION, $CONFIG, $SIGNED)"

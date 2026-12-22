@@ -6,6 +6,8 @@
 # Usage: scripts/update-local.sh [release|debug]
 # Installs into /Applications/Splashdown.app when that exists, otherwise runs dist/Splashdown.app.
 # SPLASHDOWN_APP=/path/to/Splashdown.app picks another copy to replace.
+# Nothing is downloaded, so nothing is checked against a release: any build of this checkout goes in.
+# It is signed with the project's Developer ID when this Mac has it (see scripts/signing-identity.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 BUILT="$(pwd -P)/dist/Splashdown.app"
@@ -16,6 +18,9 @@ EXE="$TARGET/Contents/MacOS/Splashdown"
 HOME_DIR="${SPLASHDOWN_HOME:-$HOME/Library/Application Support/Splashdown}"
 # Run from inside Splashdown, these point at the live service; nothing here should talk to it directly.
 unset SPLASHDOWN_SOCKET SPLASHDOWN_SESSION_ID
+
+# Stops before anything is built or closed when the running service would not accept the new build.
+scripts/signing-identity.sh "$TARGET" >/dev/null
 
 # The copy being replaced only: never another copy or a test instance.
 running() {

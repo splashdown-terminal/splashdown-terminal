@@ -19,7 +19,6 @@ public enum Updater {
         static let hdiutil = "/usr/bin/hdiutil"
         static let ditto = "/usr/bin/ditto"
         static let codesign = "/usr/bin/codesign"
-        static let xattr = "/usr/bin/xattr"
     }
 
     public enum Outcome: Equatable, Sendable {
@@ -198,19 +197,13 @@ public enum Updater {
                 throw Failure("the download is incomplete")
             }
         }
-        guard (try? sh([Tool.codesign, "--verify", "--deep", "--strict", staged.path], in: nil, env: env)) != nil else {
-            throw Failure("the download's signature is not valid")
+        // Signed by us with a Developer ID, whatever signed the copy it replaces. The published checksum
+        // comes from the same place as the download and says nothing about who made it. This is the very
+        // copy that is put in place, and a check that cannot be made counts as a no.
+        let wanted = requirementOverride(environment: env, replacing: bundle) ?? releaseRequirement
+        guard isSigned(staged, as: wanted, env: env) else {
+            throw Failure("the download is not signed by Splashdown's developer, so it was not installed")
         }
-        // A Developer ID copy only accepts a replacement from the same team; one whose team cannot
-        // be read is refused. Ad-hoc signed builds have no team, so until releases are signed with
-        // a Developer ID the published checksum is the only thing tying the download to the release.
-        if let team = signingTeam(bundle, env: env) {
-            guard let stagedTeam = signingTeam(staged, env: env) else {
-                throw Failure("the download's signer could not be checked")
-            }
-            guard stagedTeam == team else { throw Failure("the download is signed by someone else") }
-        }
-        _ = try? sh([Tool.xattr, "-dr", "com.apple.quarantine", staged.path], in: nil, env: env)
 
         // Swap: the running copy moves aside, the new one takes its place.
         let aside = folder.appendingPathComponent(".\(bundle.deletingPathExtension().lastPathComponent)-old-\(UUID().uuidString.prefix(8)).app")
@@ -225,12 +218,24 @@ public enum Updater {
         return .installed(release.version)
     }
 
-    /// The Developer ID team that signed an app; nil for unsigned and ad-hoc signed copies.
-    static func signingTeam(_ app: URL, env: [String: String]) -> String? {
-        guard let details = try? sh([Tool.codesign, "-dv", app.path], in: nil, env: env) else { return nil }
-        let line = details.split(separator: "\n").first { $0.hasPrefix("TeamIdentifier=") }
-        let team = line.map { String($0.dropFirst("TeamIdentifier=".count)) }
-        return team == "not set" ? nil : team
+    /// What a released copy's signature has to meet: a Developer ID certificate issued by Apple to
+    /// Splashdown's team. install.sh asks the same.
+    static let releaseRequirement = """
+    anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and \
+    certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "27S8VA45ZG"
+    """
+
+    /// Whether the whole app is validly signed and its signature meets the requirement.
+    static func isSigned(_ app: URL, as requirement: String, env: [String: String]) -> Bool {
+        (try? sh([Tool.codesign, "--verify", "--deep", "--strict", "-R=\(requirement)", app.path], in: nil, env: env)) != nil
+    }
+
+    /// `SPLASHDOWN_UPDATE_REQUIREMENT` stands in for the release requirement, so a test can install a build
+    /// of its own. Like the feed only with a Splashdown folder of its own, and never to replace a released copy.
+    static func requirementOverride(environment: [String: String], replacing bundle: URL) -> String? {
+        guard feedOverride(environment) != nil, let requirement = environment["SPLASHDOWN_UPDATE_REQUIREMENT"], !requirement.isEmpty,
+              !isSigned(bundle, as: releaseRequirement, env: environment) else { return nil }
+        return requirement
     }
 
     // MARK: Plumbing
