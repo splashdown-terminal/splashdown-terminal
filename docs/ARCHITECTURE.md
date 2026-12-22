@@ -37,6 +37,7 @@ Going the other way, a click or shortcut becomes a `KeyAction` name → `AppMode
 | `Agent.swift` | `AgentTracker`: an agent's state from OSC 7501, hooks and the screen; Claude hook events; continue-after-sleep |
 | `AgentCatalog.swift` | Built-in and user-defined agents: commands, resume, screen rules |
 | `Repos.swift`, `RepoWatch.swift`, `History.swift` | git status, the git buttons' tasks, FSEvents watching, prompt history |
+| `GitGuard.swift` | Which repositories git may run in without asking: the harmless settings, the question, what was allowed. Use `Repos.look` for what the app does by itself and `Repos.act` for a button, never `Repos.git` |
 | `SessionOutlook.swift` | What the status bar under an agent says and which next step it offers |
 | `Shell.swift` | Shell integration scripts, alias/variable files, the block in `~/.zshrc` |
 | `PromptLibrary.swift` | The Prompt Manager's data, `{{variables}}`, header and footer |
@@ -49,7 +50,7 @@ Going the other way, a click or shortcut becomes a `KeyAction` name → `AppMode
 | File | Holds |
 |---|---|
 | `SessionHost.swift` | The service: sessions and PTYs, handling of every `ClientMessage`, the 1-second round, persistence, restore. `SplashdownVersion.current` |
-| `Access.swift` | Who a connected client is (owner, session, tool, restricted) and what each may do. Read `docs/SECURITY.md` before changing |
+| `Access.swift` | Who a connected client is (owner, session, tool, restricted), how the app proves itself, and what each may do. Read `docs/SECURITY.md` before changing |
 | `Socket.swift` | `UnixSocket`, `DaemonServer`, `DaemonClient` (the app and CLI side), starting the service |
 | `TermEngine.swift` | A headless SwiftTerm per session: the screen as text for status rules and search |
 | `Handoff.swift`, `Updater.swift` | Passing live sessions to a new build; installing updates |

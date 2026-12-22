@@ -44,7 +44,7 @@ Requires macOS 14 or later.
 # With Homebrew
 brew install --cask splashdown-terminal/tap/splashdown
 
-# The latest release, checksum verified, into /Applications
+# The latest release, checksum and signature verified, into /Applications
 curl -fsSL https://raw.githubusercontent.com/splashdown-terminal/splashdown-terminal/main/install.sh | bash
 
 # Or build it yourself (Xcode 16 or later)
@@ -55,7 +55,8 @@ scripts/make-dmg.sh         # → dist/Splashdown-<version>.dmg
 The disk image is also on the [Releases](https://github.com/splashdown-terminal/splashdown-terminal/releases)
 page: open it and drag Splashdown to Applications.
 
-Releases are signed with a Developer ID and notarised by Apple. Splashdown is free and open source.
+Releases are signed with a Developer ID and notarised by Apple; `install.sh` and the app's updater
+install nothing else. Splashdown is free and open source.
 
 ## Updating
 
@@ -66,7 +67,10 @@ process, so every shell, agent and service keeps running with its scrollback, an
 window reopens onto them. `splashdownctl reload` does the service half on its own.
 
 A copy run from a source checkout (`dist/Splashdown.app` or `.build/…`) rebuilds from
-that checkout instead of downloading. A service started by a copy from before this feature cannot hand over; the
+that checkout instead of downloading. `scripts/update-local.sh` builds a checkout and puts it in
+place of the installed app, with the sessions kept. Local builds need no Developer ID; one from the project's team is
+used when the Mac has it. After an update made outside the app (Homebrew, `install.sh`), quit the window and open it
+again. A service started by a copy from before this feature cannot hand over; the
 first update from it restarts the sessions and restores them the usual way.
 
 ## First five minutes

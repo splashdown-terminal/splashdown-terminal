@@ -117,6 +117,9 @@ out. It is the same socket the UI tests use (`Tests/SplashdownUITests/Driver.swi
 | `SPLASHDOWN_TEST_MODE=1` | No Dock icon, window off screen, never active, scripted speech, quits when its parent ends |
 | `SPLASHDOWN_BACKGROUND=1` | Opens behind other windows and leaves the keyboard alone |
 | `SPLASHDOWN_SECRETS_FILE` | A JSON file instead of the Keychain |
+| `SPLASHDOWN_UPDATE_FEED` | A file or address with release JSON, instead of asking GitHub (needs a folder of its own) |
+| `SPLASHDOWN_UPDATE_REQUIREMENT` | With the feed: the code requirement a download must meet, instead of the release's Developer ID. Never when a released copy would be replaced |
+| `CODESIGN_IDENTITY` | What `scripts/build-app.sh` signs with; `-` is ad-hoc. Unset: the team's Developer ID when this Mac has it (`scripts/signing-identity.sh`) |
 | `SPLASHDOWN_ZSHRC` | The file the alias editor edits instead of `~/.zshrc` |
 | `SPLASHDOWN_EXIT_WITH_PID` | The service ends when that process does |
 | `SPLASHDOWN_TICK` | Seconds between the service's periodic rounds (tests use 0.2) |

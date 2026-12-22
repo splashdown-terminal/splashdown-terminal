@@ -5,33 +5,78 @@
 `daemon.sock` (mode 0600, created owner-only) is how the app and `splashdownctl` reach the background
 service. Owner-only keeps other users out, but every program running as you could connect. So the
 service decides **when a client connects** what it may do, from the process the kernel reports on the
-other end (`LOCAL_PEERPID`, `LOCAL_PEERTOKEN`). See `Sources/SplashdownDaemonKit/Access.swift`.
+other end (`LOCAL_PEERTOKEN`). See `Sources/SplashdownDaemonKit/Access.swift`.
 
 | Role | Who | May |
 |---|---|---|
-| owner | The `Splashdown` program in the same folder as the service's own program, with a valid signature (from the same Developer ID team once releases are signed), outside every session. Also this process itself, and the service's parent when the Splashdown folder is not the user's own (tests). | everything |
+| owner | The `Splashdown` program in the same folder as the service's own program, with a valid signature (from the same Developer ID team once releases are signed), outside every session, that has **proven** it (below). Also this process itself, and the service's parent when the Splashdown folder is not the user's own (tests). | everything |
 | session(id) | Any descendant of the program a session started, or a process in its terminal session. Neither can be claimed: a process cannot choose its parent or join another session. | hooks, status line, notifications and secrets **for that session only**; hello, ping |
-| tool | A live program outside every session (`splashdownctl` in another terminal, a script) | list, create **new** sessions (which run **without the context's secrets**), notify, stop, reload to itself |
-| restricted | A process that ended before it could be looked at, or that says it came from a session (`SPLASHDOWN_SESSION_ID` in its environment) but is no longer under it | hello, ping, notifications without a session |
+| tool | A live program outside every session (`splashdownctl` in another terminal, a script) | list, create **new** sessions (which run **without the context's secrets**), notify, stop. `splashdownctl reload`: only the signed `splashdownctl` in the same folder as the service's own program, and only to itself |
+| restricted | A process that ended before it could be looked at, that says it came from a session (`SPLASHDOWN_SESSION_ID` in its environment) but is no longer under it, or whose connection another program took over | hello, ping, notifications without a session |
 
 Only the owner may type into sessions, read their output, read or change secrets, change aliases,
 variables or settings, or replace the service with another program. A refused request gets
 `Not permitted: …` and is noted in `daemon.log`. Short-lived CLI commands wait for the service's
 answer before they exit, so the service can still see who they are.
 
+**Proof.** The kernel reports the process that last used the connection, as it is now. A connection can be
+shared between processes, and a process can turn into another program, so looking once is not enough
+for the role that may do everything. A client that looks like the app gets a random question and is a
+*tool* until it has answered. The answer counts only when the process that gave it is the same run of the
+same program (pid and pid version) as the one looked at. After that the service looks again at every
+read: when another process uses the connection, it may only report from then on. Splashdown answers
+only on connections it opened itself, does not pass them on to programs it starts, and drops
+standard input, output and error that are sockets. An app from before this has no answer and is treated as a *tool*:
+after an update made outside the app, quit the window and open it again.
+
+## Git in folders you visit
+
+Splashdown runs git by itself in the folder a session is in, to show the branch and what is not committed.
+A repository's own settings can name programs for git to start, so before git runs, the settings in the repository and
+its worktree are compared with a list of harmless ones (`Sources/SplashdownCore/GitGuard.swift`). Anything else,
+also a setting the list does not know, is shown in the git section and nothing runs there until **Allow** is
+pressed. That covers those settings with those values in that repository (`git-allowed.json` holds fingerprints of them);
+a change asks again. The git buttons have the same check, which then includes submodules.
+
+- What Splashdown runs by itself never runs the repository's hooks and does not go into submodules, so changes
+  inside a submodule's files do not count as "not committed". Fetching runs no hooks either.
+- Commit, Pull, Push and Merge do run hooks, as the same command typed in a terminal does.
+- An approval is for the setting, not for what is in the script it names.
+- A bare repository among the files of another one is not used, and a session's report of a folder on
+  another computer is ignored.
+
+## Claude and conflicts
+
+"Resolve" has Claude Code edit the files in conflict. It has no shell, may edit only inside the repository (not
+`.git` or `.claude`), and does not load the repository's Claude settings, hooks or MCP servers.
+Splashdown stages the result and concludes the merge or rebase. Nothing is pushed until the button is pressed
+again. The call that writes a commit message has no tools at all.
+
 ## The automation socket
 
 `SPLASHDOWN_AUTOMATION` (tests, demos) gives full remote control of the app. It opens only with a
 Splashdown folder of its own (`SPLASHDOWN_HOME`, resolved through links), never with the user's own,
 because any program can start the app with any variables (`open --env`).
-`SPLASHDOWN_UPDATE_FEED` and `SPLASHDOWN_SECRETS_FILE` follow the same rule.
+`SPLASHDOWN_UPDATE_FEED`, `SPLASHDOWN_UPDATE_REQUIREMENT` and `SPLASHDOWN_SECRETS_FILE` follow the same rule.
 
-## Signing
+## Signing and updates
 
 The app and `splashdownctl` are signed with the hardened runtime (`packaging/Splashdown.entitlements`).
 Another program therefore cannot load code into them with `DYLD_INSERT_LIBRARIES` and borrow their
-privacy permissions or Keychain access. Releases are signed with a Developer ID and notarised;
-local builds are ad-hoc signed unless `CODESIGN_IDENTITY` is set.
+privacy permissions or Keychain access. Releases are signed with a Developer ID and notarised.
+
+**A download is installed only when it is signed with the Developer ID of Splashdown's team** (27S8VA45ZG),
+whatever signs the copy it replaces, and on top of matching its published checksum. The app's updater and `install.sh`
+check the very copy they put in place, and refuse when the check cannot be made. They leave a quarantine mark alone, so
+Gatekeeper has its say too. Homebrew checks the checksum in the cask, and Gatekeeper the notarisation.
+
+Local builds (`scripts/build-app.sh`, `scripts/update-local.sh`, Update Splashdown in a copy run from a checkout)
+download nothing and need none of this. They are signed with the team's Developer ID when this Mac has it, else ad-hoc;
+`CODESIGN_IDENTITY` decides otherwise. A service signed by a team accepts only an app of that team, so the
+scripts stop before an ad-hoc build replaces a signed copy whose service is running.
+
+The release workflow tests in a job without the signing secrets and with a read-only token, and builds, signs
+and publishes in another from a fresh checkout.
 
 ## Known limits (not fixed)
 
@@ -43,9 +88,9 @@ local builds are ad-hoc signed unless `CODESIGN_IDENTITY` is set.
 - **A program that deliberately leaves its session** (double fork, `env -i`, `launchctl`, `open`)
   becomes a *tool*. It can then create sessions and run commands with Splashdown's privacy permissions
   (Full Disk Access, if granted). Those sessions get no secrets.
-- **An update must be signed by the same Developer ID team as the installed copy**, on top of matching
-  the checksum published in its GitHub release. An ad-hoc signed copy (a local build, or 0.1.0) has no
-  team, so for it only the checksum applies: that catches a damaged download, not a compromised account.
+- **0.1.0 has the older updater**, which accepts any download that matches its published checksum. The first update from it is
+  the last one checked that way.
+- **What the user allowed is a file.** A program running as you can write `git-allowed.json`, as it can your `~/.gitconfig`.
 - **Every program in a session sees its context's secrets** in its environment, agents included. A
   per-secret "not for agents" switch is a possible next step.
 - **What "Improve my workflow" counts** (`workflow/`) is sealed with a public key; the private key is
