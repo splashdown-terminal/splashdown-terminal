@@ -203,6 +203,8 @@ public final class AppModel: ObservableObject {
     var lastRepoResult: [String] = []
     /// What went wrong in a repository the last time a git button was pressed there, by root.
     @Published public var repoErrors: [String: String] = [:]
+    /// Per repository: git settings a button stopped at, which start programs the user has not allowed.
+    @Published public var repoQuestions: [String: GitQuestion] = [:]
     /// The last document opened from a session's status bar (for tests; the file opens in its app).
     public var openedDocument: String?
     /// Ends this copy of the app once its replacement is set to start (replaced in tests).
@@ -243,6 +245,7 @@ public final class AppModel: ObservableObject {
 
     public init(paths: SplashdownPaths = SplashdownPaths(), ctlPath: String? = nil) {
         self.paths = paths
+        GitApprovals.shared.keep(in: paths.gitApprovalsFile)
         let beside = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("splashdownctl").path
         self.ctlPath = ctlPath ?? beside ?? "splashdownctl"
         let loaded = ConfigFile.loadChecked(paths: paths)

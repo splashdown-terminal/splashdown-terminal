@@ -62,12 +62,12 @@ private struct Sandbox {
         #expect(RepoButton(for: [dirty]) == RepoButton(title: "Commit & push", enabled: true, resolves: false))
         #expect(RepoButton(for: [clean, dirty]) == RepoButton(title: "Commit and push all", enabled: true, resolves: false))
         #expect(RepoButton(for: [clean, clean]) == RepoButton(title: "Commit and push all", enabled: false, resolves: false))
-        #expect(RepoButton(for: [dirty, broken]) == RepoButton(title: "Resolve, commit & push", enabled: true, resolves: true))
+        #expect(RepoButton(for: [dirty, broken]) == RepoButton(title: "Resolve & commit", enabled: true, resolves: true))
         clean.ahead = 1
         #expect(RepoButton(for: [clean]).enabled)
         clean.ahead = 0
         clean.upstreamConflicts = true
-        #expect(RepoButton(for: [clean]).title == "Resolve, commit & push")
+        #expect(RepoButton(for: [clean]).title == "Resolve & commit")
         #expect(Repos.plainMessage(files: []) == "Update")
         #expect(Repos.plainMessage(files: ["src/a.swift"]) == "Update a.swift")
         #expect(Repos.plainMessage(files: ["a", "b"]) == "Update a and b")
@@ -131,7 +131,7 @@ private struct Sandbox {
         #expect(Repos.git(["rev-parse", "HEAD"], in: repo).out == Repos.git(["rev-parse", "origin/main"], in: repo).out)
     }
 
-    @Test func conflictsWaitForClaudeAndThenEverythingIsPushed() throws {
+    @Test func whatClaudeResolvesIsCommittedAndPushedOnlyOnTheNextPress() throws {
         let box = Sandbox()
         defer { box.cleanup() }
         let repo = box.clone("work")
@@ -150,7 +150,7 @@ private struct Sandbox {
         #expect(status.operation == nil && status.conflicted == 0 && status.changed == 0)
         #expect(status.ahead == 1 && status.behind == 1)
         #expect(status.upstreamConflicts && status.hasConflicts && status.summary == "conflicts with the remote, 1 to push, 1 to pull")
-        #expect(RepoButton(for: [status]).title == "Resolve, commit & push")
+        #expect(RepoButton(for: [status]).title == "Resolve & commit")
         #expect(box.read("a.txt", in: repo) == "mine\n")
 
         // A resolver that leaves the markers in has not resolved anything.
@@ -159,21 +159,112 @@ private struct Sandbox {
         }
         status = try #require(Repos.status(of: repo))
         #expect(status.operation == "merge" && status.conflicted == 1 && status.hasConflicts)
-        #expect(Repos.resolvePrompt(status).contains("merge under way"))
+        #expect(Repos.resolvePrompt(status, files: ["a.txt"]).contains("merge under way"))
 
-        // Claude resolves (here: a stand-in), then the merge is concluded and pushed.
+        // Claude resolves (here: a stand-in), then the merge is concluded here, and nothing is pushed.
         var asked: [RepoStatus] = [], said: [String] = []
         let line = try Repos.commitAndPush(root: repo, resolver: { conflict in
             asked.append(conflict)
             box.write("mine and theirs\n", "a.txt", in: repo)
-            Repos.git(["add", "a.txt"], in: repo)
         }, progress: { said.append($0) })
         #expect(asked.count == 1 && asked[0].conflicted == 1 && asked[0].root == repo)
         #expect(said.first == "Claude is resolving conflicts in work…")
-        #expect(line == "work: merged, pushed")
+        #expect(line == "work: conflicts resolved, merged; nothing is pushed yet: look through how the conflicts were resolved, then press again to push")
+        status = try #require(Repos.status(of: repo))
+        #expect(status.ahead == 2 && status.behind == 0 && status.changed == 0 && status.operation == nil)
+        #expect(box.subject(repo, "origin/main") == "Theirs")
+        #expect(Repos.git(["ls-remote", box.remote, "refs/heads/main"], in: repo).out.hasPrefix(Repos.git(["rev-parse", "origin/main"], in: repo).out))
+        // The next press pushes it, without Claude.
+        #expect(try Repos.commitAndPush(root: repo, resolver: { _ in Issue.record("asked again") }) == "work: pushed")
         #expect(Repos.status(of: repo)?.needsSync == false)
         Repos.git(["pull"], in: other)
         #expect(box.read("a.txt", in: other) == "mine and theirs\n")
+    }
+
+    /// A repository whose branch and remote changed the same things: a line of a.txt, and gone.txt (edited there, deleted here).
+    private func conflicting(_ box: Sandbox) throws -> String {
+        let repo = box.clone("work")
+        box.write("start\n", "a.txt", in: repo)
+        box.write("start\n", "gone.txt", in: repo)
+        _ = try Repos.commitAndPush(root: repo, resolver: nil)
+        let other = box.clone("other")
+        box.write("theirs\n", "a.txt", in: other)
+        box.write("theirs\n", "gone.txt", in: other)
+        _ = try Repos.commitAndPush(root: other, resolver: nil, message: { _ in "Theirs" })
+        box.write("mine\n", "a.txt", in: repo)
+        try FileManager.default.removeItem(atPath: repo + "/gone.txt")
+        Repos.git(["commit", "-qam", "Mine"], in: repo)
+        return repo
+    }
+
+    @Test func aPushThatMeetsConflictsStopsAfterResolvingThem() throws {
+        let box = Sandbox()
+        defer { box.cleanup() }
+        let repo = try conflicting(box)
+        // The conflict only shows once the push has fetched.
+        let line = try Repos.commitAndPush(root: repo, resolver: { conflict in
+            #expect(Repos.conflictedFiles(conflict.root).sorted() == ["a.txt", "gone.txt"])
+            box.write("both\n", "a.txt", in: repo)
+            Repos.git(["rm", "--quiet", "--force", "gone.txt"], in: repo)
+        })
+        #expect(line.hasPrefix("work: conflicts resolved, merged; nothing is pushed yet"), "\(line)")
+        #expect(box.subject(repo, "origin/main") == "Theirs")
+    }
+
+    @Test func aFailedCommitAfterAResolutionSaysToLookBeforeTheNextPress() throws {
+        let box = Sandbox()
+        defer { box.cleanup() }
+        let repo = try conflicting(box)
+        let hook = repo + "/.git/hooks/commit-msg"
+        try "#!/bin/sh\nexit 1\n".write(toFile: hook, atomically: true, encoding: .utf8)
+        chmod(hook, 0o755)
+        do {
+            _ = try Repos.commitAndPush(root: repo, resolver: { _ in
+                box.write("both\n", "a.txt", in: repo)
+                Repos.git(["rm", "--quiet", "--force", "gone.txt"], in: repo)
+            })
+            Issue.record("the commit went through")
+        } catch let failure as Repos.Failure {
+            #expect(failure.message.hasSuffix("Claude resolved the conflicts: look through that before you press again"), "\(failure.message)")
+        }
+    }
+
+    @Test func aRebaseIsContinuedHereButNeverItsCommands() throws {
+        let box = Sandbox()
+        defer { box.cleanup() }
+        let repo = try conflicting(box)
+        let resolver: (RepoStatus) throws -> Void = { _ in
+            box.write("both\n", "a.txt", in: repo)
+            Repos.git(["rm", "--quiet", "--force", "gone.txt"], in: repo)
+        }
+        Repos.git(["fetch"], in: repo)
+        Repos.git(["rebase", "--exec", "touch \(box.dir.path)/ran", "origin/main"], in: repo)
+        #expect(Repos.status(of: repo)?.operation == "rebase")
+        #expect(throws: Repos.Failure.self) { try Repos.commitAndPush(root: repo, resolver: resolver) }
+        #expect(!FileManager.default.fileExists(atPath: box.dir.path + "/ran"))
+        Repos.git(["rebase", "--abort"], in: repo)
+
+        Repos.git(["rebase", "origin/main"], in: repo)
+        let line = try Repos.commitAndPush(root: repo, resolver: resolver)
+        #expect(line.hasPrefix("work: conflicts resolved; nothing is pushed yet"), "\(line)")
+        let status = try #require(Repos.status(of: repo))
+        #expect(status.operation == nil && status.branch == "main" && status.ahead == 1 && status.behind == 0)
+        #expect(box.subject(repo) == "Mine" && box.subject(repo, "origin/main") == "Theirs")
+    }
+
+    @Test func claudeIsAskedAboutConflictsWithoutAShellAndSaysWhatIsToGo() throws {
+        let box = Sandbox()
+        defer { box.cleanup() }
+        let repo = try conflicting(box)
+        Repos.git(["fetch"], in: repo)
+        Repos.git(["merge", "origin/main"], in: repo)
+        let status = try #require(Repos.status(of: repo))
+        #expect(status.conflicted == 2)
+        let unmarked = Repos.conflictedFiles(repo).filter { !Repos.hasMarkers(repo + "/" + $0) }
+        #expect(unmarked == ["gone.txt"])
+        let prompt = Repos.resolvePrompt(status, files: ["a.txt", "gone.txt"], unmarked: unmarked)
+        #expect(prompt.contains("- a.txt") && prompt.contains("DELETE path"))
+        #expect(!Repos.resolvePrompt(status, files: ["a.txt"]).contains("DELETE"))
     }
 
     @Test func eachGitButtonDoesItsOwnPart() throws {
@@ -338,13 +429,23 @@ private struct Sandbox {
         #expect(ClaudeCLI.run("hello", in: "/usr/share", timeout: 10, environment: env) == .failure(.failed(status: 4)))
     }
 
-    @Test func conflictResolverMayOnlyResolve() {
+    @Test func claudeGetsNoShellAndNothingFromTheRepositorysSettings() throws {
         let args = ClaudeCLI.resolverArguments
-        #expect(args.prefix(3) == ["--permission-mode", "acceptEdits", "--allowedTools"])
-        #expect(!args.contains("Bash(git:*)"))
-        #expect(!args.contains { $0.hasPrefix("Bash(") && !$0.hasPrefix("Bash(git ") })
-        #expect(args.contains("Bash(git add:*)") && args.contains("Bash(git rebase --continue:*)") && args.contains("Bash(git commit --no-edit:*)"))
-        #expect(!args.contains { $0.contains("push") || $0.contains("reset") || $0.contains("checkout") })
+        func values(_ flag: String) -> [String] {
+            guard let at = args.firstIndex(of: flag) else { return [] }
+            return args[(at + 1)...].prefix { !$0.hasPrefix("--") }.map { $0 }
+        }
+        #expect(values("--permission-mode") == ["dontAsk"]) // what is not allowed is refused, not asked
+        #expect(values("--tools") == ["Read,Edit,Write,Glob,Grep"])
+        #expect(values("--allowedTools") == ["Edit(./**)"])
+        #expect(values("--disallowedTools").contains("Bash") && values("--disallowedTools").contains("Edit(./.git/**)"))
+        #expect(values("--setting-sources") == ["user"]) // not the project's, with its hooks
+        #expect(args.contains("--strict-mcp-config"))
+
+        // The commit message is written with no tools at all.
+        let message = ClaudeCLI.messageArguments
+        let tools = try #require(message.firstIndex(of: "--tools"))
+        #expect(message[tools + 1] == "" && message.contains("--strict-mcp-config") && message.contains("--setting-sources"))
     }
 
     @Test func recognisesFilesThatHoldSecrets() {

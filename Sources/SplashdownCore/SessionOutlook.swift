@@ -98,7 +98,10 @@ public struct SessionOutlook: Equatable, Sendable {
                 guard task.enabled(for: repo) || (task == .commitAndPush && repo.ahead > 0) else { return }
                 steps.append(Step(kind: .git(task), title: title, symbol: symbol, primary: primary, id: "git.\(task.rawValue)"))
             }
-            if repo.hasConflicts || repo.operation != nil {
+            if repo.question != nil {
+                git = "Git settings need your OK"
+                gitTone = .attention
+            } else if repo.hasConflicts || repo.operation != nil {
                 git = repo.changesLine
                 gitTone = .problem
             } else if repo.changed > 0 {

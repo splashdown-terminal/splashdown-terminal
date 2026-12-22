@@ -6,6 +6,7 @@ import Testing
 private let headlessClaude = #"""
 #!/bin/sh
 case "$*" in
+  *--help*) ;;
   *--model*) cat > /dev/null; echo "Describe the change";;
   *) printf 'both\n' > notes.txt; git add notes.txt; echo resolved >> "$HOME/claude-was-asked";;
 esac
@@ -44,6 +45,8 @@ esac
         return (remote, proj)
     }
 
+    /// The git settings the focused repository asks about.
+    func question(_ app: AppDriver) -> String { (app.state["repoQuestion"] as? [String] ?? []).joined(separator: "\n") }
     func tasks(_ app: AppDriver) -> [String] { app.state["repoTasks"] as? [String] ?? [] }
 
     @Test func theFocusedSessionsRepositoryHasItsOwnGitButtons() async throws {
@@ -97,7 +100,7 @@ esac
         await app.wait("on second") { app.string("repoFocus") == "second" }
     }
 
-    @Test func conflictsAreResolvedByClaudeBeforeThePush() async throws {
+    @Test func conflictsAreResolvedByClaudeAndPushedOnTheNextPress() async throws {
         let app = try await AppDriver.start()
         defer { app.cleanup() }
         let home = app.userHome
@@ -122,13 +125,47 @@ esac
         await app.click("repos.refresh") { repos(app) == ["proj main changed:0 ahead:1 behind:1 conflicts:true"] }
         #expect(app.string("repoChanges") == "Pulling would conflict")
         #expect(tasks(app).contains("commitAndPush:true"))
-        // Claude resolves, then the usual commit and push runs.
+        // Claude resolves and the result is committed here; nothing leaves this Mac before it was looked at.
         await app.click("repos.commitAndPush") { (app.state["repoResult"] as? [String])?.first?.contains("merged") == true }
-        #expect(app.state["repoResult"] as? [String] == ["proj: merged, pushed"])
+        #expect(app.state["repoResult"] as? [String]
+            == ["proj: conflicts resolved, merged; nothing is pushed yet: look through how the conflicts were resolved, then press again to push"])
         #expect(FileManager.default.fileExists(atPath: home.appendingPathComponent("claude-was-asked").path))
+        await app.wait("waiting for a push") { repos(app) == ["proj main changed:0 ahead:2 behind:0 conflicts:false"] }
+        git("fetch", in: other)
+        #expect(git("log", "-1", "--format=%s", "origin/main", in: other) == "Theirs")
+        await app.click("repos.commitAndPush") { app.state["repoResult"] as? [String] == ["proj: pushed"] }
         git("pull", "origin", "main", in: other)
         #expect((try? String(contentsOf: other.appendingPathComponent("notes.txt"), encoding: .utf8)) == "both\n")
         await app.wait("in step") { repos(app) == ["proj main changed:0 ahead:0 behind:0 conflicts:false"] }
+    }
+
+    @Test func aRepositoryWhoseSettingsStartProgramsWaitsForAllow() async throws {
+        let app = try await AppDriver.start()
+        defer { app.cleanup() }
+        let (_, proj) = try prepare(app)
+        try "one\n".write(to: proj.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
+        git("add", "-A", in: proj)
+        git("commit", "-m", "Start", in: proj)
+        git("push", "-u", "origin", "main", in: proj)
+        let mark = app.userHome.appendingPathComponent("monitor-ran").path, monitor = app.userHome.appendingPathComponent("monitor").path
+        try "#!/bin/sh\ntouch '\(mark)'\nexit 1\n".write(toFile: monitor, atomically: true, encoding: .utf8)
+        chmod(monitor, 0o755)
+        git("config", "core.fsmonitor", monitor, in: proj)
+        _ = await app.newShell()
+        app.command("cd ~/proj")
+        await app.wait("asked about it") { question(app).contains("core.fsmonitor") }
+        await app.click("repos.refresh") { question(app).contains("core.fsmonitor") }
+        #expect(!FileManager.default.fileExists(atPath: mark)) // not by the app, and not by the service
+        #expect(tasks(app).allSatisfy { $0.hasSuffix(":false") }, "\(tasks(app))")
+        await app.click("repos.allow") { question(app).isEmpty && FileManager.default.fileExists(atPath: mark) }
+        #expect(repos(app) == ["proj main changed:0 ahead:0 behind:0 conflicts:false"])
+
+        // Another program under the same setting is another question.
+        try FileManager.default.removeItem(atPath: mark)
+        git("config", "core.fsmonitor", monitor + " --again", in: proj)
+        try? FileManager.default.removeItem(atPath: mark)
+        await app.click("repos.refresh") { question(app).contains("core.fsmonitor") }
+        #expect(!FileManager.default.fileExists(atPath: mark))
     }
 
     @Test func widthsAreDraggedAndRowsShowWhatASessionWaitsFor() async throws {

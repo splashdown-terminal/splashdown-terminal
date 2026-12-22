@@ -1096,6 +1096,7 @@ final class AutomationServer {
             "repoTasks": model.focusedRepo.map { repo in RepoTask.allCases.filter { $0 != .mergeToMain || repo.canMergeToMain }
                 .map { "\($0.rawValue):\($0.enabled(for: repo) && !model.repoBusy.contains(repo.root))" } } ?? [],
             "repoError": model.focusedRepo.flatMap { model.repoErrors[$0.root] } ?? "",
+            "repoQuestion": model.focusedRepo.flatMap { model.gitQuestion($0)?.settings.map(\.line) } ?? [],
             "repoBusy": !model.repoBusy.isEmpty,
             "repoResult": model.lastRepoResult,
             "repoActions": Dictionary(model.repos.compactMap { repo in model.repoActions[repo.root].map { (repo.name, $0.title) } },

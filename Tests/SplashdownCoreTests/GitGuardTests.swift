@@ -1,0 +1,293 @@
+@testable import SplashdownCore
+import Foundation
+import Testing
+
+/// Splashdown looks at repositories by itself. No program the repository's own settings name may start
+/// because of that, and none on the press of a button before the user has allowed it.
+@Suite struct GitGuardTests {
+    /// A repository with a remote, and a program that leaves a mark when it runs.
+    private struct Place {
+        let dir = tempDir("guard")
+        var remote: String { dir.path + "/origin.git" }
+        var repo: String { dir.path + "/work" }
+        var trap: String { dir.path + "/trap" }
+        var mark: String { dir.path + "/ran" }
+        var ran: Bool { FileManager.default.fileExists(atPath: mark) }
+
+        init() throws {
+            try program(trap, "echo \"$0 $*\" >> '\(mark)'\nexit 1")
+            Repos.git(["init", "--bare", "-b", "main", remote], in: dir.path)
+            Repos.git(["clone", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", remote, repo], in: dir.path)
+            Repos.git(["checkout", "-B", "main"], in: repo)
+            write("one\n", "a.txt")
+            Repos.git(["add", "a.txt"], in: repo)
+            Repos.git(["commit", "-qm", "One"], in: repo)
+            Repos.git(["push", "-qu", "origin", "main"], in: repo)
+        }
+
+        func program(_ path: String, _ body: String) throws {
+            try "#!/bin/sh\n\(body)\n".write(toFile: path, atomically: true, encoding: .utf8)
+            chmod(path, 0o755)
+        }
+
+        func write(_ text: String, _ file: String, in root: String? = nil) {
+            try? text.write(toFile: (root ?? repo) + "/" + file, atomically: true, encoding: .utf8)
+        }
+
+        /// Everything the app does with a repository without being asked.
+        func look(at root: String? = nil) {
+            let root = root ?? repo
+            _ = Repos.status(of: root)
+            _ = Repos.fetch(root)
+            _ = Repos.notInMain(root: root, main: "main")
+            _ = Repos.mainBranch(of: root)
+            _ = GitActivity.aheadBehind(at: root)
+        }
+
+        /// Everything the buttons do.
+        func press() {
+            _ = try? Repos.pull(root: repo)
+            _ = try? Repos.commitAndPush(root: repo, resolver: nil, message: { _ in "Two" })
+            _ = try? Repos.mergeToMain(root: repo)
+        }
+
+        func question() -> GitQuestion? {
+            if case .ask(let question) = GitGuard.verdict(repo, submodules: true) { return question }
+            return nil
+        }
+
+        func cleanup() { try? FileManager.default.removeItem(at: dir) }
+    }
+
+    @Test(arguments: ["core.fsmonitor", "filter.trap.clean", "filter.trap.process", "remote.origin.uploadpack", "remote.origin.receivepack",
+                      "core.sshCommand", "core.gitProxy", "credential.helper", "diff.external", "diff.trap.textconv", "diff.trap.command", "merge.trap.driver",
+                      "gpg.program", "core.editor", "core.pager", "sequence.editor", "core.alternateRefsCommand", "remote.origin.vcs", "something.new"])
+    func aProgramInTheSettingsWaitsForTheUser(_ key: String) throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        place.write("*.txt filter=trap diff=trap merge=trap\n", ".gitattributes")
+        Repos.git(["config", key, place.trap], in: place.repo)
+        place.write("two\n", "a.txt")
+        try? FileManager.default.removeItem(atPath: place.mark)
+        place.look()
+        place.press()
+        #expect(!place.ran, "\((try? String(contentsOfFile: place.mark, encoding: .utf8)) ?? "")")
+        let status = try #require(Repos.status(of: place.repo))
+        #expect(status.question?.settings.map(\.value) == [place.trap])
+        #expect(status.branch == "main" && RepoTask.allCases.allSatisfy { !$0.enabled(for: status) })
+        #expect(throws: GitQuestion.self) { try Repos.commitAndPush(root: place.repo, resolver: nil) }
+        #expect(throws: GitQuestion.self) { try Repos.pull(root: place.repo) }
+        #expect(throws: GitQuestion.self) { try Repos.mergeToMain(root: place.repo) }
+    }
+
+    @Test func theTrapsWouldRunWithoutTheGate() throws {
+        // What the other tests rest on: these settings do start the program when git is simply run.
+        let place = try Place()
+        defer { place.cleanup() }
+        for (key, command) in [("core.fsmonitor", ["status"]), ("remote.origin.uploadpack", ["fetch"])] {
+            Repos.git(["config", key, place.trap], in: place.repo)
+            Repos.git(command, in: place.repo)
+            #expect(place.ran, "\(key)")
+            try? FileManager.default.removeItem(atPath: place.mark)
+            Repos.git(["config", "--unset", key], in: place.repo)
+        }
+    }
+
+    @Test func anApprovalIsForThoseSettingsInThatRepositoryOnly() throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        Repos.git(["config", "filter.trap.clean", "cat"], in: place.repo)
+        let question = try #require(place.question())
+        #expect(question.names == "filter.trap.clean" && question.settings.map(\.line) == ["filter.trap.clean = cat"])
+        GitApprovals.shared.allow(question)
+        #expect(GitGuard.verdict(place.repo) == .clear)
+        #expect(Repos.status(of: place.repo)?.question == nil)
+        place.write("two\n", "a.txt")
+        #expect(try Repos.commitAndPush(root: place.repo, resolver: nil, message: { _ in "Two" }) == "work: committed 1 file, pushed")
+
+        // Another value, another setting: asked again, and nothing runs meanwhile.
+        Repos.git(["config", "filter.trap.clean", place.trap], in: place.repo)
+        place.write("*.txt filter=trap\n", ".gitattributes")
+        place.look()
+        place.press()
+        #expect(!place.ran)
+        #expect(place.question()?.settings.map(\.value) == [place.trap])
+        Repos.git(["config", "filter.trap.clean", "cat"], in: place.repo)
+        #expect(place.question() == nil)
+        Repos.git(["config", "core.fsmonitor", place.trap], in: place.repo)
+        #expect(place.question() != nil)
+        Repos.git(["config", "--unset", "core.fsmonitor"], in: place.repo)
+
+        // The same settings in a copy elsewhere are another repository's.
+        let copy = place.dir.path + "/copy"
+        try FileManager.default.copyItem(atPath: place.repo, toPath: copy)
+        #expect(Repos.status(of: copy)?.question != nil)
+        // A worktree the repository knows of shares the approval; a folder that only claims to be one does not.
+        let tree = place.dir.path + "/tree", fake = place.dir.path + "/fake"
+        Repos.git(["worktree", "add", "-q", "-b", "side", tree], in: place.repo)
+        #expect(GitGuard.verdict(tree) == .clear)
+        try FileManager.default.createDirectory(atPath: fake, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(atPath: tree + "/.git", toPath: fake + "/.git")
+        #expect(GitGuard.verdict(fake) != .clear)
+    }
+
+    @Test func approvalsAreKeptInAFileBothProgramsRead() throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        let file = place.dir.appendingPathComponent("git-allowed.json")
+        let app = GitApprovals(file: file), service = GitApprovals(file: file)
+        let question = GitQuestion(settings: [GitSetting(key: "diff.external", value: "x")], place: place.repo)
+        #expect(!service.allows(question))
+        app.allow(question)
+        #expect(service.allows(question) && GitApprovals(file: file).allows(question))
+        #expect(!service.allows(GitQuestion(settings: question.settings, place: "/elsewhere")))
+        #expect(!service.allows(GitQuestion(settings: question.settings + [GitSetting(key: "core.pager", value: "y")], place: place.repo)))
+        let text = try String(contentsOf: file, encoding: .utf8)
+        #expect(!text.contains("diff.external")) // fingerprints, as values can hold secrets
+    }
+
+    @Test func aChangedOrIncludedSettingIsNoticedAtOnce() throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        #expect(GitGuard.verdict(place.repo) == .clear)
+        // Same length and modification time as before: the kernel's change time still tells.
+        let config = place.repo + "/.git/config"
+        Repos.git(["config", "advice.fsmonitorx", "abcdef"], in: place.repo)
+        #expect(GitGuard.verdict(place.repo) == .clear)
+        let date = try #require(try FileManager.default.attributesOfItem(atPath: config)[.modificationDate] as? Date)
+        let text = try String(contentsOfFile: config, encoding: .utf8)
+        try text.replacingOccurrences(of: "[advice]", with: "[advico]").write(toFile: config, atomically: false, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: config)
+        #expect(GitGuard.verdict(place.repo) != .clear)
+        try text.write(toFile: config, atomically: false, encoding: .utf8)
+
+        // An included file is read each time, as nothing in the repository changes with it.
+        Repos.git(["config", "include.path", place.dir.path + "/more"], in: place.repo)
+        let question = try #require(place.question()) // the include itself
+        GitApprovals.shared.allow(question)
+        #expect(GitGuard.verdict(place.repo) == .clear)
+        place.write("[core]\n\tfsmonitor = \(place.trap)\n", "more", in: place.dir.path)
+        place.look()
+        #expect(!place.ran && place.question()?.settings.contains { $0.key == "core.fsmonitor" } == true)
+
+        // Settings of a single worktree count too.
+        try FileManager.default.removeItem(atPath: place.dir.path + "/more")
+        Repos.git(["config", "extensions.worktreeConfig", "true"], in: place.repo)
+        #expect(GitGuard.verdict(place.repo) == .clear)
+        Repos.git(["config", "--worktree", "core.fsmonitor", place.trap], in: place.repo)
+        try? FileManager.default.removeItem(atPath: place.mark)
+        place.look()
+        #expect(!place.ran && GitGuard.verdict(place.repo) != .clear)
+    }
+
+    @Test func hooksRunOnAPressAndNeverByThemselves() throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        for hook in ["reference-transaction", "post-index-change", "pre-commit", "fsmonitor-watchman"] {
+            try place.program(place.repo + "/.git/hooks/" + hook, "echo \(hook) >> '\(place.mark)'\nexit 0")
+        }
+        // Something to fetch.
+        let other = place.dir.path + "/other"
+        Repos.git(["clone", "-q", "-c", "user.name=T", "-c", "user.email=t@example.com", place.remote, other], in: place.dir.path)
+        place.write("b\n", "b.txt", in: other)
+        Repos.git(["add", "."], in: other)
+        Repos.git(["commit", "-qm", "B"], in: other)
+        Repos.git(["push", "-q"], in: other)
+        let before = Repos.run(["rev-parse", "origin/main"], in: place.repo).out
+        try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: place.repo + "/a.txt")
+        place.look()
+        #expect(Repos.run(["rev-parse", "origin/main"], in: place.repo).out != before) // it did fetch
+        #expect(!place.ran, "\((try? String(contentsOfFile: place.mark, encoding: .utf8)) ?? "")")
+
+        // husky points git at its own folder of hooks: nothing to ask about, and a commit runs them.
+        try FileManager.default.createDirectory(atPath: place.repo + "/.husky/_", withIntermediateDirectories: true)
+        try place.program(place.repo + "/.husky/_/pre-commit", "echo husky >> '\(place.mark)'")
+        Repos.git(["config", "core.hooksPath", ".husky/_"], in: place.repo)
+        #expect(GitGuard.verdict(place.repo, submodules: true) == .clear)
+        place.look()
+        #expect(!place.ran)
+        _ = try Repos.commitAndPush(root: place.repo, resolver: nil, message: { _ in "Husky" }, push: false)
+        #expect(try String(contentsOfFile: place.mark, encoding: .utf8).contains("husky"))
+    }
+
+    @Test func aSubmodulesSettingsAreLookedAtBeforeGitGoesIntoIt() throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        let library = place.dir.path + "/library"
+        Repos.git(["clone", "-q", place.remote, library], in: place.dir.path)
+        Repos.git(["-c", "protocol.file.allow=always", "submodule", "add", "-q", place.remote, "lib"], in: place.repo)
+        Repos.git(["commit", "-qm", "Library"], in: place.repo)
+        #expect(FileManager.default.fileExists(atPath: place.repo + "/lib/.git"))
+        #expect(GitGuard.verdict(place.repo, submodules: true) == .clear) // an ordinary submodule asks nothing
+        Repos.git(["config", "core.fsmonitor", place.trap], in: place.repo + "/lib")
+        try? FileManager.default.removeItem(atPath: place.mark)
+        place.write("two\n", "a.txt")
+
+        place.look()
+        #expect(!place.ran)
+        #expect(Repos.status(of: place.repo)?.changed == 1) // looking does not need to go in there
+        place.press()
+        #expect(!place.ran)
+        let question = try #require(place.question())
+        #expect(question.settings.map(\.line) == ["lib: core.fsmonitor = \(place.trap)"])
+        GitApprovals.shared.allow(question)
+        #expect(place.question() == nil)
+    }
+
+    @Test func aBareRepositoryAmongTheFilesIsNotUsed() throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        // A folder that looks like a bare repository, as it can come with a clone.
+        let inner = place.repo + "/docs/sample"
+        try FileManager.default.createDirectory(atPath: inner, withIntermediateDirectories: true)
+        Repos.git(["init", "-q", "--bare", inner], in: place.dir.path)
+        Repos.run(["config", "--file", inner + "/config", "core.bare", "false"], in: place.repo)
+        Repos.run(["config", "--file", inner + "/config", "core.worktree", inner], in: place.repo)
+        Repos.run(["config", "--file", inner + "/config", "core.fsmonitor", place.trap], in: place.repo)
+        #expect(Repos.root(of: inner) == place.repo)
+        place.look(at: inner)
+        #expect(!place.ran)
+        // A bare repository on its own is not looked at either.
+        #expect(Repos.root(of: place.remote) == nil && GitGuard.verdict(place.remote) == .unreadable)
+    }
+
+    @Test func theCheckAndTheCommandSeeTheSameRepository() throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        // An empty .git folder: git would go on to the repository above, whose settings were not checked.
+        let nested = place.repo + "/nested"
+        try FileManager.default.createDirectory(atPath: nested + "/.git", withIntermediateDirectories: true)
+        Repos.git(["config", "core.fsmonitor", place.trap], in: place.repo)
+        #expect(GitGuard.verdict(nested) == .unreadable)
+        place.look(at: nested)
+        #expect(!place.ran && Repos.status(of: nested) == nil)
+    }
+
+    @Test func ordinaryRepositoriesAskNothing() throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        #expect(GitGuard.verdict(place.repo, submodules: true) == .clear)
+        for (key, value) in [
+            ("filter.lfs.clean", "git-lfs clean -- %f"), ("filter.lfs.smudge", "git-lfs smudge -- %f"),
+            ("filter.lfs.process", "git-lfs filter-process"), ("filter.lfs.required", "true"),
+            ("lfs.https://example.com/a.git/info/lfs.access", "basic"), ("lfs.repositoryformatversion", "0"),
+            ("core.fsmonitor", "true"), ("core.untrackedCache", "true"), ("pull.rebase", "true"), ("branch.main.rebase", "true"),
+            ("user.signingkey", "ABC"), ("gpg.format", "ssh"), ("commit.gpgsign", "false"), ("credential.helper", "osxkeychain"),
+            ("remote.up.url", "git@example.com:a/b.git"), ("url.git@example.com:.insteadOf", "https://example.com/"),
+            ("branch.main.vscode-merge-base", "origin/main"), ("alias.st", "status"), ("extensions.worktreeConfig", "true"),
+        ] { Repos.git(["config", key, value], in: place.repo) }
+        #expect(GitGuard.verdict(place.repo) == .clear, "\(place.question()?.names ?? "")")
+        // Nearly the same, but not.
+        for (key, value) in [("filter.lfs.clean", "git-lfs clean -- %f; ./x"), ("core.fsmonitor", "./x"), ("credential.helper", "!./x"),
+                             ("remote.up.url", "ext::./x"), ("submodule.a.update", "!./x"), ("url.ext::./x .insteadOf", "https://")] {
+            #expect(!GitGuard.harmless(key == "url.ext::./x .insteadOf" ? "url.ext::./x .insteadof" : key.lowercased(), value, root: place.repo), "\(key)")
+        }
+    }
+
+    @Test func theQuestionIsShownOnOneLineWithoutControlCharacters() {
+        let setting = GitSetting(key: "core.fsmonitor", value: "a\nb\u{1b}[31m\u{202e}c")
+        #expect(!setting.line.contains("\n") && !setting.line.contains("\u{1b}") && !setting.line.contains("\u{202e}"), "\(setting.line)")
+        // The key and the value cannot be moved into each other.
+        #expect(GitSetting(key: "a.b", value: "c").fingerprint != GitSetting(key: "a", value: ".bc").fingerprint)
+    }
+}

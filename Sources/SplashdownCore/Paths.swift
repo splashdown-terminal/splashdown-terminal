@@ -46,6 +46,8 @@ public struct SplashdownPaths: Equatable, Sendable {
     public var workflowPublicKeyFile: URL { workflowDir.appendingPathComponent("public.key") }
     /// How far the counting has come per context (see `WorkflowProgress`); read by the app.
     public var workflowProgressFile: URL { workflowDir.appendingPathComponent("progress.json") }
+    /// The programs in repositories' git settings the user has allowed (see `GitGuard`).
+    public var gitApprovalsFile: URL { home.appendingPathComponent("git-allowed.json") }
     public var usageFile: URL { home.appendingPathComponent("usage.json") }
     public var pidFile: URL { home.appendingPathComponent("daemon.pid") }
     public var handoffFile: URL { home.appendingPathComponent("handoff.json") }

@@ -62,7 +62,7 @@ extension AppModel {
                     continue
                 }
                 guard var status = Repos.status(of: root) else { continue }
-                if stale.contains(root), status.hasRemote, status.tracked, Repos.git(["fetch", "--quiet"], in: root).code == 0,
+                if stale.contains(root), status.hasRemote, status.tracked, Repos.fetch(root),
                    let fresh = Repos.status(of: root) {
                     status = fresh
                 }
@@ -190,6 +190,10 @@ extension AppModel {
                 case .success(let line):
                     self.lastRepoResult = [line]
                     self.show(line.prefix(1).uppercased() + line.dropFirst(), seconds: 4)
+                case .failure(let question as GitQuestion):
+                    self.lastRepoResult = ["\(question)"]
+                    self.repoQuestions[root] = question
+                    self.show("Not done: \(question)", seconds: 7)
                 case .failure(let error):
                     self.lastRepoResult = ["\(error)"]
                     self.repoErrors[root] = "\(error)"
@@ -200,6 +204,17 @@ extension AppModel {
                 if task != .commit { DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in self?.refreshActions(force: true) } }
             }
         }
+    }
+
+    /// What the user has to allow before git runs in a repository: found when looking at it, or by a button.
+    func gitQuestion(_ repo: RepoStatus) -> GitQuestion? { repo.question ?? repoQuestions[repo.root] }
+
+    /// Allows the programs that were shown, and no others: settings changed since then ask again.
+    func allowGitPrograms(_ question: GitQuestion, root: String) {
+        GitApprovals.shared.allow(question)
+        repoQuestions[root] = nil
+        repoErrors[root] = nil
+        refreshRepos(force: true)
     }
 
     // MARK: Widths
@@ -601,6 +616,10 @@ struct RepoSection: View {
                 .frame(height: 20)
 
                 RepoRow(repo: repo, busy: busy)
+                if let question = model.gitQuestion(repo) {
+                    GitQuestionView(question: question) { model.allowGitPrograms(question, root: repo.root) }
+                }
+                if repo.question == nil {
                 HStack(spacing: 5) {
                     Image(systemName: repo.hasConflicts ? "exclamationmark.triangle.fill" : (repo.changed > 0 ? "doc.badge.ellipsis" : "checkmark.circle"))
                         .font(.system(size: 9.5, weight: .semibold)).frame(width: 14)
@@ -611,6 +630,7 @@ struct RepoSection: View {
                 .padding(.horizontal, 8)
                 .accessibilityElement(children: .combine)
                 .autoID("repo.changes")
+                }
                 if let status = model.repoActions[repo.root] {
                     ActionsLine(repo: repo.name, status: status)
                 }
@@ -627,8 +647,8 @@ struct RepoSection: View {
                 .padding(.horizontal, 2)
                 HStack(spacing: 4) {
                     RepoTaskButton(model: model, repo: repo, task: .commitAndPush,
-                                   symbol: repo.hasConflicts ? "wand.and.stars" : "arrow.up", label: repo.hasConflicts ? "Resolve & Push" : "Commit & Push",
-                                   help: repo.hasConflicts ? "Claude resolves the conflicts, then everything is committed and pushed"
+                                   symbol: repo.hasConflicts ? "wand.and.stars" : "arrow.up", label: repo.hasConflicts ? "Resolve" : "Commit & Push",
+                                   help: repo.hasConflicts ? "Claude resolves the conflicts and the result is committed here. Look it through, then press again to push"
                                        : "Commit every change, bring in the remote's, and push", prominent: true)
                 }
                 .padding(.horizontal, 2)
@@ -657,6 +677,60 @@ struct RepoSection: View {
             .padding(.horizontal, 6).padding(.vertical, 6)
             Divider().overlay(Tok.stroke)
         }
+    }
+}
+
+/// Says that a repository's own git settings start programs, which ones, and offers to allow them.
+struct GitQuestionView: View {
+    var question: GitQuestion
+    var allow: () -> Void
+
+    private var settings: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(question.settings.enumerated()), id: \.offset) { _, setting in
+                Text(setting.line).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(Tok.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .top, spacing: 5) {
+                Image(systemName: "hand.raised.fill").font(.system(size: 10, weight: .semibold)).padding(.top, 1)
+                Text("This repository's git settings start programs, so Splashdown does not run git here until you allow it:")
+                    .font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
+            }
+            .foregroundStyle(Tok.warn)
+            // Every setting in full: Allow is for all of them, so none may hide behind "and 3 more".
+            ViewThatFits(in: .vertical) {
+                settings
+                ScrollView(.vertical) { settings }
+            }
+            .frame(maxHeight: 150)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .help(question.settings.map(\.line).joined(separator: "\n"))
+            Button(action: allow) {
+                Text("Allow").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Tok.text)
+                    .frame(maxWidth: .infinity).frame(height: 24)
+                    .background(Tok.bg3)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Tok.stroke))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Allow exactly these settings in this repository. If they change, you are asked again.")
+            .accessibilityLabel("Allow the programs in this repository's git settings")
+            .autoID("repos.allow")
+        }
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .background(Tok.warn.opacity(0.1))
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .padding(.horizontal, 2)
+        .accessibilityElement(children: .contain)
+        .autoID("repo.question")
     }
 }
 
@@ -731,11 +805,14 @@ struct RepoRow: View {
             if busy {
                 ProgressView().controlSize(.mini)
             } else {
+                if repo.question != nil {
+                    Image(systemName: "hand.raised.fill").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(Tok.warn)
+                }
                 if repo.hasConflicts { mark("exclamationmark.triangle.fill", repo.conflicted > 0 ? "\(repo.conflicted)" : "", Tok.bad) }
                 if repo.changed > 0 { mark("pencil", "\(repo.changed)", Tok.warn) }
                 if repo.ahead > 0 { mark("arrow.up", "\(repo.ahead)", Tok.accent) }
                 if repo.behind > 0 { mark("arrow.down", "\(repo.behind)", Tok.text2) }
-                if !repo.hasConflicts, repo.changed == 0, repo.ahead == 0, repo.behind == 0 {
+                if repo.question == nil, !repo.hasConflicts, repo.changed == 0, repo.ahead == 0, repo.behind == 0 {
                     Image(systemName: "checkmark").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(Tok.text3)
                 }
             }
