@@ -175,8 +175,6 @@ struct UnprovenOwner {
 }
 
 extension SessionHost {
-    /// How long the answer may take. The app answers at once, off its main thread.
-    static let proofTime: TimeInterval = 5
     static let maxHeld = 2_000
 
     /// Owners known only from what the kernel says about their program have to prove it.
@@ -190,7 +188,7 @@ extension SessionHost {
         let question = (0..<4).map { _ in String(UInt64.random(in: .min ... .max), radix: 16) }.joined(separator: "-")
         unproven[key] = UnprovenOwner(question: question)
         client.deliver(.message(ServerMessage.challenge(question)))
-        queue.asyncAfter(deadline: .now() + SessionHost.proofTime) { [weak self, weak client] in
+        queue.asyncAfter(deadline: .now() + proofTime) { [weak self, weak client] in
             guard let self, let client, self.unproven[ObjectIdentifier(client)]?.question == question else { return }
             self.settle(client, as: .tool)
         }

@@ -430,7 +430,7 @@ private struct Sandbox {
     }
 
     @Test func claudeGetsNoShellAndNothingFromTheRepositorysSettings() throws {
-        let args = ClaudeCLI.resolverArguments
+        let args = ClaudeCLI.resolverArguments(root: "/work", home: "/Users/me")
         func values(_ flag: String) -> [String] {
             guard let at = args.firstIndex(of: flag) else { return [] }
             return args[(at + 1)...].prefix { !$0.hasPrefix("--") }.map { $0 }
@@ -446,6 +446,60 @@ private struct Sandbox {
         let message = ClaudeCLI.messageArguments
         let tools = try #require(message.firstIndex(of: "--tools"))
         #expect(message[tools + 1] == "" && message.contains("--strict-mcp-config") && message.contains("--setting-sources"))
+    }
+
+    @Test func aRepositoryInAFolderOfSettingsCanBeResolvedToo() throws {
+        func rules(_ root: String) -> [String] { ClaudeCLI.resolverArguments(root: root, home: "/Users/me").filter { $0.hasPrefix("Read(~") } }
+        #expect(rules("/work").count == 4)
+        #expect(!rules("/Users/me/.config/nvim").contains("Read(~/.config/**)") && rules("/Users/me/.config/nvim").count == 3)
+        #expect(rules("/Users/me/.configs").count == 4)
+    }
+
+    @Test func onlyTheWayToSignInIsTakenFromTheUsersSettings() throws {
+        let dir = tempDir("signin")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let env = ["CLAUDE_CONFIG_DIR": dir.path]
+        #expect(ClaudeCLI.signInSettings(env) == nil)
+        try #"{"apiKeyHelper":"/k","env":{"A":"b"},"hooks":{"Stop":[]},"permissions":{"allow":["Bash"]}}"#
+            .write(toFile: dir.path + "/settings.json", atomically: true, encoding: .utf8)
+        let file = try #require(ClaudeCLI.signInSettings(env))
+        defer { try? FileManager.default.removeItem(at: file) }
+        let kept = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        #expect(Set(kept.keys) == ["apiKeyHelper", "env"])
+        #expect(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600)
+    }
+
+    @Test func aPickedCommitKeepsItsMessage() throws {
+        let box = try Sandbox()
+        defer { box.cleanup() }
+        let repo = box.clone("work")
+        box.write("start\n", "a.txt", in: repo)
+        _ = try Repos.commitAndPush(root: repo, resolver: nil)
+        Repos.git(["checkout", "-qb", "side"], in: repo)
+        box.write("side\n", "a.txt", in: repo)
+        Repos.git(["commit", "-qam", "Original subject", "-m", "Trailer: keep"], in: repo)
+        Repos.git(["checkout", "-q", "main"], in: repo)
+        box.write("main\n", "a.txt", in: repo)
+        Repos.git(["commit", "-qam", "Main"], in: repo)
+        Repos.git(["cherry-pick", "side"], in: repo)
+        _ = try Repos.commitAndPush(root: repo, resolver: { _ in box.write("both\n", "a.txt", in: repo) }, message: { _ in "Generated" }, push: false)
+        let message = Repos.git(["log", "-1", "--format=%B"], in: repo).out
+        #expect(message.hasPrefix("Original subject") && message.contains("Trailer: keep"), "\(message)")
+        #expect(!Repos.picking(repo))
+    }
+
+    /// Hooks see what they see in a terminal, and a change to one is noticed.
+    @Test func aHookMayUseABareRepository() throws {
+        let box = try Sandbox()
+        defer { box.cleanup() }
+        let repo = box.clone("work"), hook = repo + "/.git/hooks/pre-commit"
+        let before = Repos.programFiles(repo)
+        try FileManager.default.createDirectory(atPath: repo + "/.git/hooks", withIntermediateDirectories: true)
+        try "#!/bin/sh\nunset GIT_DIR GIT_INDEX_FILE\ncd '\(box.remote)' && git rev-parse --git-dir\n".write(toFile: hook, atomically: true, encoding: .utf8)
+        chmod(hook, 0o755)
+        #expect(Repos.programFiles(repo) != before)
+        box.write("x\n", "a.txt", in: repo)
+        #expect(try Repos.commitAndPush(root: repo, resolver: nil, message: { _ in "One" }, push: false) == "work: committed 1 file")
     }
 
     @Test func recognisesFilesThatHoldSecrets() {

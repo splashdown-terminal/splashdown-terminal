@@ -169,6 +169,7 @@ extension AppModel {
         guard task.enabled(for: repo) else { return }
         repoBusy.insert(root)
         repoErrors[root] = nil
+        repoQuestions[root] = nil
         let resolves = repo.hasConflicts && (task == .commit || task == .commitAndPush)
         show(resolves ? "Resolving conflicts…" : task.working, seconds: nil)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in

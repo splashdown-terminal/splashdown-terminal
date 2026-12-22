@@ -170,7 +170,7 @@ public enum Repos {
     /// (staging and merging look into them). Hooks run, as when the user types the command.
     @discardableResult
     static func act(_ arguments: [String], in root: String) -> Output {
-        checked(GitGuard.verdict(root, submodules: true)) { run(GitGuard.always + arguments, in: root) }
+        checked(GitGuard.verdict(root, submodules: true)) { run(arguments, in: root) }
     }
 
     private static func checked(_ verdict: GitGuard.Verdict, _ body: () -> Output) -> Output {
@@ -179,6 +179,26 @@ public enum Repos {
         case .ask(let question): return (126, "", question.description)
         case .unreadable: return (128, "", "not a git repository")
         }
+    }
+
+    /// Whether a cherry-pick or a revert waits to be committed.
+    static func picking(_ root: String) -> Bool {
+        guard let gitDir = gitDirs(of: root)?.gitDir else { return false }
+        return ["CHERRY_PICK_HEAD", "REVERT_HEAD"].contains { FileManager.default.fileExists(atPath: gitDir + "/" + $0) }
+    }
+
+    /// The hooks of a repository and the file that says which filter is for which file, with what tells
+    /// that one has changed. The settings are not among them: those are checked before every command.
+    static func programFiles(_ root: String) -> [String: [Int64]] {
+        guard let common = gitDirs(of: root)?.commonDir else { return [:] }
+        var found: [String: [Int64]] = [:]
+        let hooks = FileManager.default.enumerator(atPath: common + "/hooks")?.allObjects as? [String] ?? []
+        for name in hooks.map({ "hooks/" + $0 }) + ["info/attributes"] {
+            var info = stat()
+            guard stat(common + "/" + name, &info) == 0, info.st_mode & S_IFMT != S_IFDIR else { continue }
+            found[name] = [Int64(info.st_ino), Int64(info.st_size), Int64(info.st_mode), Int64(info.st_ctimespec.tv_sec), Int64(info.st_ctimespec.tv_nsec)]
+        }
+        return found
     }
 
     /// Throws the question when a button may not run git in `root` yet.
@@ -614,6 +634,10 @@ public enum Repos {
             if status.operation == "merge" {
                 _ = try must(["commit", "--no-edit"], in: root, "could not conclude the merge in \(name)")
                 did.append("merged")
+            } else if picking(root) {
+                // The commit that is picked or taken back brings its own message.
+                _ = try must(["commit", "--no-edit"], in: root, "could not commit in \(name)")
+                did.append("committed")
             } else if look(["diff", "--cached", "--quiet"], in: root).code != 0 {
                 progress("Committing \(name)…")
                 let files = look(["diff", "--cached", "--name-only"], in: root).out.split(separator: "\n").map(String.init)
@@ -871,7 +895,7 @@ public enum ClaudeCLI {
         \(recent)
         """
         // Everything it needs is in the question: it runs outside the repository, with no tools.
-        guard var text = ask(prompt, input: stat + "\n\n" + String(diff.prefix(60_000)), in: NSTemporaryDirectory(),
+        guard var text = ask(prompt, input: stat + "\n\n" + WorkflowAdvisor.redact(diff, limit: 60_000), in: NSTemporaryDirectory(),
                              arguments: messageArguments, timeout: 60) else { return nil }
         if text.hasPrefix("```") {
             text = text.split(separator: "\n", omittingEmptySubsequences: false).filter { !$0.hasPrefix("```") }.joined(separator: "\n")
@@ -888,11 +912,18 @@ public enum ClaudeCLI {
         let files = Repos.conflictedFiles(root)
         guard !files.isEmpty else { return } // a rebase that only waits to go on
         let unmarked = files.filter { !Repos.hasMarkers(root + "/" + $0) }
+        let guarded = Repos.programFiles(root)
+        let signIn = signInSettings(environment)
+        defer { if let signIn { try? FileManager.default.removeItem(at: signIn) } }
+        let extra = knowsRestricted(environment) ? ["--restricted"] + (signIn.map { ["--settings", $0.path] } ?? []) : []
         let before = unmarked.map { FileManager.default.contents(atPath: root + "/" + $0) }
         let history = Repos.look(["log", "--merge", "--left-right", "--no-ext-diff", "--no-textconv", "-p", "-n", "40"], in: root).out
         switch run(Repos.resolvePrompt(status, files: files, unmarked: unmarked), input: String(history.prefix(100_000)), in: root,
-                   arguments: resolverArguments + (knowsRestricted(environment) ? ["--restricted"] : []), timeout: 900, environment: environment) {
+                   arguments: resolverArguments(root: root) + extra, timeout: 900, environment: environment) {
         case .success(let answer):
+            guard Repos.programFiles(root) == guarded else {
+                throw Repos.Failure("the hooks of \(status.name) changed while Claude resolved the conflicts: look through .git/hooks before you go on")
+            }
             // Without markers nothing shows whether such a file was dealt with, so Claude has to say.
             let lines = Set(answer.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) })
             for (path, old) in zip(unmarked, before) {
@@ -929,6 +960,19 @@ public enum ClaudeCLI {
         return text.contains("--restricted")
     }
 
+    /// Claude's confinement leaves out the user's settings file, where the way to sign in may be written.
+    /// That part of it alone is passed on, in a file only the user can read; nil when there is none.
+    static func signInSettings(_ environment: [String: String]) -> URL? {
+        let home = environment["CLAUDE_CONFIG_DIR"] ?? (environment["HOME"] ?? NSHomeDirectory()) + "/.claude"
+        guard let data = PlainFile.data(home + "/settings.json", limit: 10_000_000),
+              let all = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let wanted = ["env", "apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "forceLoginMethod", "forceLoginOrgUUID"]
+        let part = all.filter { wanted.contains($0.key) }
+        guard !part.isEmpty, let text = try? JSONSerialization.data(withJSONObject: part) else { return nil }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("splashdown-claude-\(UUID().uuidString).json")
+        return FileManager.default.createFile(atPath: file.path, contents: text, attributes: [.posixPermissions: 0o600]) ? file : nil
+    }
+
     /// Neither job takes anything from the repository: not its Claude settings, hooks or MCP servers.
     static let isolated = ["--setting-sources", "user", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"]
     static let messageArguments = ["--model", "haiku", "--tools", ""] + isolated
@@ -942,8 +986,14 @@ public enum ClaudeCLI {
         "Bash", "WebFetch", "WebSearch", "Task", "Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(~/.config/**)", "Read(~/Library/**)",
         "Edit(./.git)", "Edit(./.git/**)", "Edit(./**/.git/**)", "Edit(./.claude/**)", "Edit(./**/.claude/**)",
     ]
-    static var resolverArguments: [String] {
-        ["--permission-mode", "dontAsk", "--tools", resolverTools.joined(separator: ","), "--allowedTools"] + resolverMayEdit
+    static func resolverArguments(root: String, home: String = NSHomeDirectory()) -> [String] {
+        // A repository inside one of those folders (settings kept in git) has to be readable all the same.
+        let place = (GitGuard.real(root) ?? root) + "/", base = (GitGuard.real(home) ?? home) + "/"
+        let resolverMayNot = resolverMayNot.filter { rule in
+            guard rule.hasPrefix("Read(~/"), rule.hasSuffix("/**)") else { return true }
+            return !place.hasPrefix(base + rule.dropFirst(7).dropLast(3))
+        }
+        return ["--permission-mode", "dontAsk", "--tools", resolverTools.joined(separator: ","), "--allowedTools"] + resolverMayEdit
             + ["--disallowedTools"] + resolverMayNot + isolated
     }
 }

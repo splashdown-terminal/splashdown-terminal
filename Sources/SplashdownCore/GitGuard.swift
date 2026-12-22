@@ -20,11 +20,11 @@ public struct GitSetting: Hashable, Codable, Sendable {
         self.value = value
     }
 
-    /// "core.fsmonitor = ./watch", on one line and without control characters. Not shortened to
-    /// fit: the user is asked about all of it, and the end of a command matters as much as its start.
+    /// "core.fsmonitor = ./watch", on one line, with line breaks and invisible characters shown. Never
+    /// shortened: the user is asked about all of it, and the end of a command matters as much as its start.
     public var line: String {
         let place = submodule.map { "\($0): " } ?? ""
-        return TextUtil.oneLine(TextUtil.sanitizeDisplay("\(place)\(key) = \(value)"), limit: 2000)
+        return TextUtil.oneLine(TextUtil.showingHidden("\(place)\(key) = \(value)"), limit: .max)
     }
 
     /// What an approval of this setting is kept as; another value gives another one.
@@ -58,11 +58,10 @@ public enum GitGuard {
         case unreadable
     }
 
-    /// For every git command, whoever asked for it: only the repository the app found is used, never
-    /// one above it or a bare one lying in its files.
-    static let always = ["-c", "safe.bareRepository=explicit"]
-    /// For commands the app runs by itself: the repository's hooks stay out of it too.
-    static let unasked = always + ["-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false"]
+    /// For commands the app runs by itself: only the repository the app found is used, never a bare one
+    /// lying in its files, and its hooks stay out of it. Not for the buttons: git hands these on to the
+    /// hooks, which would then not work as they do in a terminal.
+    static let unasked = ["-c", "safe.bareRepository=explicit", "-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false"]
 
     /// Variables that would send git to another repository than the one that was checked.
     static let redirecting = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
@@ -81,7 +80,7 @@ public enum GitGuard {
 
     private static func collect(_ root: String, as name: String?, submodules: Bool, depth: Int, into found: inout [GitSetting]) -> Bool {
         guard let settings = questionable(root) else { return false }
-        found += settings.map { GitSetting(submodule: name, key: $0.key, value: $0.value) }
+        found += (settings + oldRemotes(root)).map { GitSetting(submodule: name, key: $0.key, value: $0.value) }
         guard submodules else { return true }
         // Commits of other repositories in the index: what git takes for a submodule, named in .gitmodules or not.
         let listed = Repos.run(unasked + ["-c", "core.fsmonitor=false", "ls-files", "--stage", "-z"], in: root, trimmed: false)
@@ -94,6 +93,26 @@ public enum GitGuard {
             else { return false }
         }
         return true
+    }
+
+    /// Remotes written the way git did before its settings file, a file each, that lead to a program.
+    static func oldRemotes(_ root: String) -> [GitSetting] {
+        guard let (_, common) = Repos.gitDirs(of: root) else { return [] }
+        var found: [GitSetting] = []
+        for folder in ["remotes", "branches"] {
+            for name in (FileManager.default.enumerator(atPath: common + "/" + folder)?.allObjects as? [String] ?? []).sorted() {
+                let path = common + "/" + folder + "/" + name
+                var isFolder: ObjCBool = false
+                if FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), isFolder.boolValue { continue }
+                let text = PlainFile.text(path)
+                let addresses = (text ?? "").split(whereSeparator: \.isNewline).map { line -> String in
+                    let line = line.trimmingCharacters(in: .whitespaces)
+                    return (line.hasPrefix("URL:") ? String(line.dropFirst(4)) : line).trimmingCharacters(in: .whitespaces)
+                }
+                if text == nil || !addresses.allSatisfy(plainAddress) { found.append(GitSetting(key: folder + "/" + name, value: text ?? "")) }
+            }
+        }
+        return found
     }
 
     // MARK: Reading the settings
@@ -283,7 +302,8 @@ public enum GitGuard {
         case ("remote", "url"), ("remote", "pushurl"), ("branch", "remote"), ("branch", "pushremote"), ("submodule", "url"):
             return plainAddress(text)
         case ("url", "insteadof"), ("url", "pushinsteadof"):
-            return plainAddress(middle)
+            // Put before the rest of an address, so it has to settle by itself how git gets there.
+            return plainAddress(middle) && (middle.contains("://") || middle.contains("@") || middle.hasPrefix("/"))
         case ("submodule", "update"):
             return ["checkout", "rebase", "merge", "none"].contains(text)
         default:
@@ -334,12 +354,13 @@ public final class GitApprovals: @unchecked Sendable {
         }
     }
 
-    /// Allows exactly the settings in the question. When they have changed since it was shown, the
-    /// next look asks again.
+    /// Allows exactly the settings in the question, next to what was allowed before (another worktree may
+    /// have settings of its own). When they have changed since it was shown, the next look asks again.
     public func allow(_ question: GitQuestion) {
         lock.withLock {
             read()
-            allowed[question.place] = question.settings.map(\.fingerprint)
+            let new = question.settings.map(\.fingerprint)
+            allowed[question.place] = Array(((allowed[question.place] ?? []).filter { !new.contains($0) } + new).suffix(max(200, new.count)))
             guard let file else { return }
             try? JSONStore.save(allowed, to: file)
             stamp = modified(file)

@@ -182,12 +182,13 @@ import Testing
         let peer = PeerInfo(pid: 999_995, executable: place.app, lineage: [999_995], sid: 999_995, claimedSession: nil, signatureAccepted: true)
         let probe = Harness.Probe()
         place.host.queue.sync {
+            place.host.proofTime = 1
             place.host.addClient(probe, peer: peer)
             let spec = SessionSpec(contextID: place.host.workspace.contexts[0].id, kind: .shell, name: "old", command: "true")
             place.host.handle(Frame.message(ClientMessage.putSession(spec, start: false)), from: probe)
             place.host.handle(Frame.message(ClientMessage.putAliases([AliasEntry(name: "ll", value: "ls -l")])), from: probe)
         }
-        try await Task.sleep(nanoseconds: UInt64((SessionHost.proofTime + 0.5) * 1e9))
+        try await Task.sleep(nanoseconds: UInt64(1.5e9))
         // What any program may do is done; what only the app may do is not.
         #expect(place.session("old")?.withholdSecrets == true)
         place.host.queue.sync {

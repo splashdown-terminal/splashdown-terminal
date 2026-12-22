@@ -638,9 +638,9 @@ public enum WorkflowAdvisor {
 
     /// Takes out what should not leave the Mac: the values given (secrets), strings shaped like keys
     /// and tokens, e-mail addresses, and the user's home folder.
-    public static func redact(_ text: String, secrets: [String] = [], home: String = NSHomeDirectory()) -> String {
+    public static func redact(_ text: String, secrets: [String] = [], home: String = NSHomeDirectory(), limit: Int = 2000) -> String {
         // Cut first: nothing longer is ever sent, and a megabyte of pasted data is not searched for patterns.
-        var out = String(text.prefix(2000))
+        var out = String(text.prefix(limit))
         for secret in secrets where secret.count >= 6 { out = out.replacingOccurrences(of: secret, with: "[secret]") }
         if home.count > 1 { out = out.replacingOccurrences(of: home, with: "~") }
         let patterns = [

@@ -131,6 +131,41 @@ import Testing
         #expect(GitGuard.verdict(fake) != .clear)
     }
 
+    @Test func theWholeSettingIsShown() {
+        let line = GitSetting(key: "core.fsmonitor", value: "ok # " + String(repeating: "x", count: 5000) + "\ntouch \u{202E}EVIL").line
+        #expect(line.hasSuffix("x ⏎ touch \\u{202E}EVIL"))
+    }
+
+    @Test func worktreesWithSettingsOfTheirOwnAreBothAllowed() throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        let tree = place.dir.path + "/tree"
+        Repos.git(["config", "extensions.worktreeConfig", "true"], in: place.repo)
+        Repos.git(["worktree", "add", "-q", "-b", "side", tree], in: place.repo)
+        for (root, command) in [(place.repo, "cat"), (tree, "tee")] {
+            Repos.git(["config", "--worktree", "filter.x.clean", command], in: root)
+            guard case .ask(let question) = GitGuard.verdict(root) else { Issue.record("not asked"); return }
+            GitApprovals.shared.allow(question)
+        }
+        #expect(GitGuard.verdict(place.repo) == .clear && GitGuard.verdict(tree) == .clear)
+    }
+
+    /// git-remote-NAME is started for NAME::address, also when the address only becomes one on the way.
+    @Test func anAddressThatBecomesAHelpersIsAskedAbout() throws {
+        #expect(!GitGuard.harmless("url.foo.insteadof", "a/", root: "/") && !GitGuard.harmless("url.foo:.insteadof", "a/", root: "/"))
+        for base in ["https://github.com/", "git@github.com:", "ssh://git@host/", "/srv/git/"] {
+            #expect(GitGuard.harmless("url.\(base).insteadof", "gh:", root: "/"), "\(base)")
+        }
+        let place = try Place()
+        defer { place.cleanup() }
+        let folder = place.repo + "/.git/remotes"
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        place.write("URL: https://example.com/x.git\nPull: main\n", ".git/remotes/fine")
+        #expect(GitGuard.verdict(place.repo) == .clear)
+        place.write("URL: foo::x\n", ".git/remotes/origin")
+        #expect(place.question()?.settings.map(\.key) == ["remotes/origin"])
+    }
+
     @Test func approvalsAreKeptInAFileBothProgramsRead() throws {
         let place = try Place()
         defer { place.cleanup() }

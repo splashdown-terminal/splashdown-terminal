@@ -107,6 +107,8 @@ final class LiveSession {
 /// keep running when the app quits, and are rebuilt after a reboot.
 public final class SessionHost {
     public let paths: SplashdownPaths
+    /// How long the app may take to prove itself. It answers at once, off its main thread, but the Mac may be very busy.
+    var proofTime: TimeInterval = 15
     /// See `SessionHost.trustedParent(paths:)`.
     let trustedParent: pid_t?
     public let queue = DispatchQueue(label: "io.github.splashdown-terminal.splashdown.host")
