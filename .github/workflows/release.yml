@@ -31,7 +31,10 @@ jobs:
     # The image with the Xcode the app is developed with (Swift 6.4). macos-26 stops at
     # Swift 6.3, which rejects some code that 6.4 accepts.
     runs-on: xcode-27
-    timeout-minutes: 30
+    # Apple's notary service usually answers in minutes, but it is asked twice.
+    timeout-minutes: 75
+    # Holds the signing secrets. Limit it to the main branch in the repository's settings.
+    environment: release
     env:
       VERSION_FILE: Sources/SplashdownDaemonKit/SessionHost.swift
     steps:
@@ -108,9 +111,53 @@ jobs:
           fi
           exit $code
 
-      - name: Build the disk image
+      # After the tests, so nothing they run can reach the certificate. A release without it fails
+      # here: an installed signed copy refuses an unsigned update, and Homebrew users get a warning.
+      - name: Prepare signing
         if: steps.version.outputs.skip != 'true'
-        run: scripts/make-dmg.sh
+        env:
+          P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+        run: |
+          set -euo pipefail
+          for name in P12 P12_PASSWORD KEY_P8 KEY_ID; do
+            [ -n "${!name}" ] || { echo "::error::The signing secret behind $name is not set (environment: release)."; exit 1; }
+          done
+          umask 077
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          base64 --decode <<<"$P12" > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 5400 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          # Apple's intermediate, which a fresh Mac can lack; without it the certificate does not count
+          # as valid. It needs no checksum: it only helps if it leads to the Apple root macOS has.
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/intermediate.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+          security import "$RUNNER_TEMP/intermediate.cer" -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          identity="$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ { print $2; exit }')"
+          [ -n "$identity" ] || { echo "::error::No valid Developer ID Application certificate in DEVELOPER_ID_P12."; exit 1; }
+          printf '%s\n' "$KEY_P8" > "$RUNNER_TEMP/notary.p8"
+          echo "CODESIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+
+      - name: Build, sign and notarise the disk image
+        if: steps.version.outputs.skip != 'true'
+        env:
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: NOTARY_KEY="$RUNNER_TEMP/notary.p8" scripts/make-dmg.sh
+
+      - name: Remove the signing material
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/notary.p8"
 
       - name: Check what was built
         if: steps.version.outputs.skip != 'true'
@@ -120,6 +167,11 @@ jobs:
           set -euo pipefail
           app=dist/Splashdown.app
           codesign --verify --deep --strict "$app"
+          for item in "$app" "dist/Splashdown-$VERSION.dmg"; do
+            # Signed with a Developer ID, and with Apple's notarisation ticket attached.
+            codesign --verify -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$item"
+            xcrun stapler validate "$item"
+          done
           built="$("$app/Contents/MacOS/splashdownctl" version)"
           [ "$built" = "$VERSION" ] || { echo "splashdownctl reports $built, expected $VERSION"; exit 1; }
           for program in Splashdown splashdownctl; do
@@ -158,3 +210,32 @@ jobs:
           gh release create "v$VERSION" \
             "dist/Splashdown-$VERSION.dmg" "dist/Splashdown-$VERSION.dmg.sha256" "dist/splashdown.rb" \
             --target "$GITHUB_SHA" --title "Splashdown $VERSION" --generate-notes
+
+      # The tap is a public repository of its own, splashdown-terminal/homebrew-tap. TAP_DEPLOY_KEY is
+      # the private half of a deploy key with write access to that repository and nothing else.
+      - name: Update the Homebrew tap
+        if: steps.version.outputs.skip != 'true'
+        env:
+          TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          [ -n "$TAP_DEPLOY_KEY" ] || { echo "::warning::TAP_DEPLOY_KEY is not set; put the release's splashdown.rb in the tap by hand."; exit 0; }
+          # Without a token, as Homebrew does it: a private repository's downloads answer 404.
+          curl -fsSIL --retry 5 --retry-all-errors -o /dev/null \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/Splashdown-$VERSION.dmg" \
+            || { echo "::error::The disk image cannot be downloaded publicly; the tap was not changed."; exit 1; }
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/tap_key"' EXIT
+          printf '%s\n' "$TAP_DEPLOY_KEY" > "$RUNNER_TEMP/tap_key"
+          # GitHub's published host key, so the connection cannot be answered by anyone else.
+          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$RUNNER_TEMP/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/tap_key -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts"
+          git clone --depth 1 git@github.com:splashdown-terminal/homebrew-tap.git "$RUNNER_TEMP/tap"
+          mkdir -p "$RUNNER_TEMP/tap/Casks"
+          install -m 644 dist/splashdown.rb "$RUNNER_TEMP/tap/Casks/splashdown.rb"
+          cd "$RUNNER_TEMP/tap"
+          git add Casks/splashdown.rb
+          git diff --cached --quiet && { echo "The tap already has $VERSION."; exit 0; }
+          git -c user.name=Splashdown -c user.email=bifrost.terminal@yahoo.com commit -m "Splashdown $VERSION"
+          git push

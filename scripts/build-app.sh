@@ -67,6 +67,9 @@ PLIST
 # borrow what macOS has allowed it (microphone, Keychain, the folders granted to the terminal).
 # The service checks the app's signature before it trusts it with everything.
 ENTITLEMENTS=packaging/Splashdown.entitlements
-codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign "${CODESIGN_IDENTITY:--}" "$APP/Contents/MacOS/splashdownctl" >/dev/null
-codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign "${CODESIGN_IDENTITY:--}" "$APP" >/dev/null
+SIGN=(--force --options runtime --entitlements "$ENTITLEMENTS" --sign "${CODESIGN_IDENTITY:--}")
+# Notarisation needs Apple's timestamp; an ad-hoc signature cannot have one.
+if [ "${CODESIGN_IDENTITY:--}" != - ]; then SIGN+=(--timestamp); fi
+codesign "${SIGN[@]}" "$APP/Contents/MacOS/splashdownctl" >/dev/null
+codesign "${SIGN[@]}" "$APP" >/dev/null
 echo "$APP ($VERSION, $CONFIG)"

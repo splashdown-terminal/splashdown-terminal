@@ -30,7 +30,8 @@ because any program can start the app with any variables (`open --env`).
 
 The app and `splashdownctl` are signed with the hardened runtime (`packaging/Splashdown.entitlements`).
 Another program therefore cannot load code into them with `DYLD_INSERT_LIBRARIES` and borrow their
-privacy permissions or Keychain access. Releases are still ad-hoc signed.
+privacy permissions or Keychain access. Releases are signed with a Developer ID and notarised;
+local builds are ad-hoc signed unless `CODESIGN_IDENTITY` is set.
 
 ## Known limits (not fixed)
 
@@ -42,10 +43,9 @@ privacy permissions or Keychain access. Releases are still ad-hoc signed.
 - **A program that deliberately leaves its session** (double fork, `env -i`, `launchctl`, `open`)
   becomes a *tool*. It can then create sessions and run commands with Splashdown's privacy permissions
   (Full Disk Access, if granted). Those sessions get no secrets.
-- **Updates are checked against a checksum published in the same GitHub release.** That catches a
-  damaged download, not a compromised account or token. The real fix is Developer ID signing and
-  notarisation: the Team ID check in `Updater` then applies, and the quarantine flag need not be
-  removed. A smaller step is an Ed25519 signature over the checksum, with the public key built in.
+- **An update must be signed by the same Developer ID team as the installed copy**, on top of matching
+  the checksum published in its GitHub release. An ad-hoc signed copy (a local build, or 0.1.0) has no
+  team, so for it only the checksum applies: that catches a damaged download, not a compromised account.
 - **Every program in a session sees its context's secrets** in its environment, agents included. A
   per-secret "not for agents" switch is a possible next step.
 - **What "Improve my workflow" counts** (`workflow/`) is sealed with a public key; the private key is

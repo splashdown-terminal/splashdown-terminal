@@ -41,6 +41,9 @@ script plays the agents.
 Requires macOS 14 or later.
 
 ```sh
+# With Homebrew
+brew install --cask splashdown-terminal/tap/splashdown
+
 # The latest release, checksum verified, into /Applications
 curl -fsSL https://raw.githubusercontent.com/splashdown-terminal/splashdown-terminal/main/install.sh | bash
 
@@ -52,11 +55,7 @@ scripts/make-dmg.sh         # → dist/Splashdown-<version>.dmg
 The disk image is also on the [Releases](https://github.com/splashdown-terminal/splashdown-terminal/releases)
 page: open it and drag Splashdown to Applications.
 
-The app is ad-hoc signed. Until it is signed with a Developer ID and notarised, macOS
-asks for confirmation the first time: right-click the app and choose Open, or run
-`xattr -dr com.apple.quarantine /Applications/Splashdown.app`.
-
-A Homebrew cask is on its way (`packaging/splashdown.rb`). Splashdown is free and open source.
+Releases are signed with a Developer ID and notarised by Apple. Splashdown is free and open source.
 
 ## Updating
 
@@ -297,8 +296,7 @@ Three layers, all run in parallel:
 
 ## Status and known gaps
 
-Splashdown is young. The biggest gap: releases are not yet signed with a Developer ID or
-notarised, hence the confirmation above. Known problems and plans are in the
+Splashdown is young. Known problems and plans are in the
 [issues](https://github.com/splashdown-terminal/splashdown-terminal/issues); see
 [CONTRIBUTING.md](CONTRIBUTING.md) to help and [SECURITY.md](SECURITY.md) to report a security problem.
 
