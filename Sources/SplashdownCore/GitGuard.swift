@@ -177,7 +177,7 @@ public enum GitGuard {
         if info.st_mode & S_IFMT == S_IFDIR { return home }
         guard info.st_mode & S_IFMT == S_IFREG, let own = real(gitDir), let shared = real(common), (shared as NSString).lastPathComponent == ".git",
               (own as NSString).deletingLastPathComponent == shared + "/worktrees",
-              let back = try? String(contentsOfFile: own + "/gitdir", encoding: .utf8) else { return home }
+              let back = PlainFile.text(own + "/gitdir") else { return home }
         let named = back.trimmingCharacters(in: .newlines)
         let pointer = named.hasPrefix("/") ? named : own + "/" + named
         guard (pointer as NSString).lastPathComponent == ".git", real((pointer as NSString).deletingLastPathComponent) == home else { return home }

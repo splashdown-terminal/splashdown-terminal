@@ -140,12 +140,12 @@ public enum Git {
             if fm.fileExists(atPath: dotGit, isDirectory: &isDir) {
                 var gitDir = dotGit
                 if !isDir.boolValue {
-                    guard let pointer = try? String(contentsOfFile: dotGit, encoding: .utf8),
+                    guard let pointer = PlainFile.text(dotGit),
                           pointer.hasPrefix("gitdir:") else { return nil }
                     gitDir = pointer.dropFirst(7).trimmingCharacters(in: .whitespacesAndNewlines)
                     if !gitDir.hasPrefix("/") { gitDir = dir + "/" + gitDir }
                 }
-                guard let head = try? String(contentsOfFile: gitDir + "/HEAD", encoding: .utf8) else { return nil }
+                guard let head = PlainFile.text(gitDir + "/HEAD") else { return nil }
                 let trimmed = head.trimmingCharacters(in: .whitespacesAndNewlines)
                 if trimmed.hasPrefix("ref: refs/heads/") { return String(trimmed.dropFirst(16)) }
                 return String(trimmed.prefix(7))

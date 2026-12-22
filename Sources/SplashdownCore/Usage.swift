@@ -63,7 +63,7 @@ public struct TranscriptScanner: Sendable {
     /// Reads whatever has been appended to the file since the last call. Returns true when totals changed.
     @discardableResult
     public mutating func scan(path: String) -> Bool {
-        guard let handle = FileHandle(forReadingAtPath: path) else { return false }
+        guard let handle = PlainFile.open(path) else { return false }
         defer { try? handle.close() }
         let size = (try? handle.seekToEnd()) ?? 0
         if size < offset {

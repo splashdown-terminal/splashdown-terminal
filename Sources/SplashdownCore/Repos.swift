@@ -313,12 +313,12 @@ public enum Repos {
             var isDir: ObjCBool = false
             if fm.fileExists(atPath: dotGit, isDirectory: &isDir) {
                 if isDir.boolValue { return (dotGit, dotGit) }
-                guard let pointer = try? String(contentsOfFile: dotGit, encoding: .utf8), pointer.hasPrefix("gitdir:") else { return nil }
+                guard let pointer = PlainFile.text(dotGit), pointer.hasPrefix("gitdir:") else { return nil }
                 var gitDir = pointer.dropFirst(7).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !gitDir.hasPrefix("/") { gitDir = dir + "/" + gitDir }
                 gitDir = (gitDir as NSString).standardizingPath
                 var common = gitDir
-                if let text = try? String(contentsOfFile: gitDir + "/commondir", encoding: .utf8) {
+                if let text = PlainFile.text(gitDir + "/commondir") {
                     let relative = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     common = ((relative.hasPrefix("/") ? relative : gitDir + "/" + relative) as NSString).standardizingPath
                 }
@@ -556,7 +556,9 @@ public enum Repos {
         guard !conflictMarkersLeft(root) else { throw Failure("conflicts remain in \(name)") }
         // The steps left can hold commands ("exec"), which are not Splashdown's to run.
         let gitDir = gitDirs(of: root)?.gitDir ?? root + "/.git"
-        let steps = (try? String(contentsOfFile: gitDir + "/rebase-merge/git-rebase-todo", encoding: .utf8)) ?? ""
+        let todo = gitDir + "/rebase-merge/git-rebase-todo"
+        // Not there for a rebase of the older kind, which has no commands. One that cannot be read may have some.
+        let steps = PlainFile.text(todo, limit: 10_000_000) ?? (FileManager.default.fileExists(atPath: todo) ? "exec" : "")
         guard !steps.split(separator: "\n").contains(where: { ["exec", "x"].contains($0.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? "") }) else {
             throw Failure("the rebase in \(name) runs commands of its own; the conflicts are resolved, finish it with git rebase --continue")
         }
