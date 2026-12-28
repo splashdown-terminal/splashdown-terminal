@@ -107,7 +107,7 @@ struct ArrangeBar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(help)
+        .tip(help)
         .accessibilityLabel("Arrange \(title.lowercased())")
         .accessibilityAddTraits(active ? .isSelected : [])
         .autoID("arrange.\(arrange.rawValue)")
@@ -136,7 +136,7 @@ struct FolderHeader: View {
         .padding(.top, group.depth == 0 ? 6 : 0)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        .help(group.path.map { PathDisplay.short($0) } ?? "Sessions whose folder is not known yet")
+        .tip(group.path.map { PathDisplay.short($0) } ?? "Sessions whose folder is not known yet")
         .accessibilityLabel("Folder \(group.label)")
         .autoID("folder.\(group.label)")
     }
@@ -160,7 +160,7 @@ struct WorkContextSwitcher: View {
                 Spacer(minLength: 4)
                 if elsewhere > 0 {
                     Pill(text: "\(elsewhere)", color: Tok.warn, filled: true)
-                        .help("\(elsewhere) session\(elsewhere == 1 ? "" : "s") waiting in other contexts")
+                        .tip("\(elsewhere) session\(elsewhere == 1 ? "" : "s") waiting in other contexts")
                 }
                 Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(Tok.text3)
             }
@@ -173,7 +173,7 @@ struct WorkContextSwitcher: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help("Switch context — a workspace with its own sessions, services and environment")
+        .tip("Switch context — a workspace with its own sessions, services and environment")
         .accessibilityLabel("Context (Workspace): \(context?.name ?? "")")
         .autoID("context.switcher")
     }
@@ -380,6 +380,9 @@ struct SessionRow: View, Equatable {
     /// A prompt, not a session, is being dragged. Read when the row's own drop state changes, so live.
     var promptDrag: Bool { model.showPrompts && model.draggingPromptID != nil }
 
+    /// The agent's name, for tooltips ("Claude Code"), nil for a shell or a service.
+    var agentName: String? { StatusDot.agent(state.runtime, spec: session).map { model.agents.name(of: $0) } }
+
     var body: some View {
         let rt = state.runtime
         let selected = state.selected
@@ -393,10 +396,11 @@ struct SessionRow: View, Equatable {
         HStack(spacing: 6) {
             if state.kindIcon { SessionKindIcon(session: session) }
             StatusDot(model: model, session: session, activity: true)
-                .help(SessionActivity(rt).explanation)
+                .tip(SessionTips.status(session, rt, agent: agentName), more: SessionActivity(rt).detail)
             // Under a folder heading the heading already carries the project's icon.
             if state.projectIcon {
                 ProjectIconView(model: model, directory: state.folder)
+                    .tip(state.folder.map { "Project: " + PathDisplay.leaf($0) } ?? "", more: state.folder.map { PathDisplay.short($0) })
             }
             VStack(alignment: .leading, spacing: 1) {
                 if state.renaming {
@@ -422,6 +426,7 @@ struct SessionRow: View, Equatable {
                             .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
                             .foregroundStyle(selected || visible ? Tok.text : Tok.text.opacity(0.86))
                             .lineLimit(1)
+                            .tip(SessionTips.name(session, rt, agent: agentName), more: SessionTips.nameMore)
                         if let mode = rt?.agentMode, rt?.runState == .running { ModeIcon(mode: mode) }
                         if let cpu = rt?.cpu, rt?.runState == .running {
                             Text("\(cpu) % CPU")
@@ -429,7 +434,7 @@ struct SessionRow: View, Equatable {
                                 .foregroundStyle(cpu >= 100 ? Tok.warn : Tok.text3)
                                 .lineLimit(1)
                                 .fixedSize()
-                                .help("What the programs in this session use together, in percent of one core")
+                                .tip("What the programs in this session use together, in percent of one core")
                         }
                     }
                 }
@@ -439,6 +444,7 @@ struct SessionRow: View, Equatable {
                         .foregroundStyle(rt?.agentState == .waiting ? Tok.warn : Tok.text3)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .tip(SessionTips.subtitle(session, rt), more: SessionTips.subtitleMore(session, rt))
                 }
                 if footline { SessionFootline(branch: rt?.gitBranch, ahead: rt?.gitAhead, behind: rt?.gitBehind, runtime: rt) }
             }
@@ -447,10 +453,15 @@ struct SessionRow: View, Equatable {
                 IconButton(symbol: "xmark", help: "Close session", size: 9.5) { model.requestClose(session.id) }
             } else if blocking > 0 {
                 Pill(text: "\(blocking)", color: Tok.warn, filled: true)
+                    .tip("\(blocking) question\(blocking == 1 ? "" : "s") waiting for your answer here",
+                         more: "Go to the session to answer, or open the Inbox, which lists everything that needs you.")
             } else if rt?.unread == true || !actions.isEmpty {
                 Circle().fill(Tok.accent).frame(width: 7, height: 7).padding(.trailing, 5)
+                    .tip(actions.isEmpty ? "New since you last looked" : "\(actions.count) thing\(actions.count == 1 ? "" : "s") for you here",
+                         more: actions.isEmpty ? "The session printed something while you were elsewhere." : actions.map(\.title).joined(separator: "\n"))
             } else if let number, number <= 9 {
                 Text(state.keyLabel).font(.system(size: 10)).foregroundStyle(Tok.text3.opacity(0.7)).padding(.trailing, 3)
+                    .tip("Press \(state.keyLabel) to go to this session", more: "The first nine sessions in the sidebar have a shortcut each, in the order shown.")
             }
         }
         .padding(.leading, 6 + indent).padding(.trailing, 4)
@@ -617,6 +628,73 @@ struct SessionRow: View, Equatable {
     }
 }
 
+/// The tooltips of the parts of a session row. Kept apart from the view so they can be tested.
+enum SessionTips {
+    /// On the activity mark: what runs and what it is doing.
+    static func status(_ session: SessionSpec, _ rt: SessionRuntime?, agent: String?) -> String {
+        let what = agent ?? session.kind.singular
+        return "\(what): \(StatusDot.describe(rt, spec: session).lowercased())"
+    }
+
+    /// On the name.
+    static func name(_ session: SessionSpec, _ rt: SessionRuntime?, agent: String?) -> String {
+        let what = agent.map { "\($0) agent" } ?? session.kind.singular.lowercased()
+        return "\(session.name) — \(what)"
+    }
+
+    static let nameMore = "Click to show it, double-click to rename, drag to move it. Right-click for more."
+
+    /// On the second line, which says in a few words what is going on.
+    static func subtitle(_ session: SessionSpec, _ rt: SessionRuntime?) -> String {
+        guard let rt else { return "Stopped" }
+        switch rt.runState {
+        case .starting: return "Starting…"
+        case .stopped: return "Stopped"
+        case .exited: return "Ended with exit code \(rt.exitCode ?? 0)"
+        case .running: break
+        }
+        if rt.agentState == .waiting { return "Needs you" + (rt.agentMessage.isEmpty ? "" : ": \(rt.agentMessage)") }
+        if rt.agentState == .error { return "Error" + (rt.agentMessage.isEmpty ? "" : ": \(rt.agentMessage)") }
+        if rt.agentState == .none, rt.commandRunning, !rt.lastCommand.isEmpty { return "Running: \(rt.lastCommand)" }
+        if let port = session.port ?? rt.detectedPort, session.kind == .service || session.kind == .portForward {
+            return "Port \(port): " + (rt.portOpen == true ? "answering" : (rt.portOpen == false ? "not answering" : "being checked"))
+        }
+        return rt.cwd.map { "In " + PathDisplay.short($0) } ?? "Ready"
+    }
+
+    static func subtitleMore(_ session: SessionSpec, _ rt: SessionRuntime?) -> String? {
+        guard let rt, rt.runState == .running else {
+            return rt?.runState == .exited ? "Press Return in the session, or right-click ▸ Start, to run it again." : "Right-click ▸ Start to run it."
+        }
+        var lines: [String] = []
+        if let cwd = rt.cwd { lines.append("Folder: " + PathDisplay.short(cwd)) }
+        if let command = session.command, !command.isEmpty { lines.append("Command: " + command) }
+        if rt.agentState == .none, !rt.commandRunning, !rt.lastCommand.isEmpty { lines.append("Last command: " + rt.lastCommand) }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+
+    /// On the branch of the third line.
+    static func branch(_ branch: String, ahead: Int, behind: Int) -> String { "Branch \(branch)" }
+
+    static func branchMore(_ branch: String, ahead: Int, behind: Int) -> String {
+        var lines = ["The git branch checked out in this session's folder."]
+        lines.append(SessionFootline.isMain(branch) ? "It is the main branch." : "Not the main branch, so it is shown in colour.")
+        if ahead > 0 { lines.append("\(ahead) commit\(ahead == 1 ? "" : "s") not pushed yet.") }
+        if behind > 0 { lines.append("\(behind) commit\(behind == 1 ? "" : "s") on the remote not pulled yet.") }
+        return lines.joined(separator: " ")
+    }
+
+    /// On "thinking 12s", "idle 7m": what the time counts, without the time, which moves.
+    static func elapsed(_ rt: SessionRuntime?) -> (String, String) {
+        switch rt?.agentState {
+        case .working?: return ("Thinking", "How long the agent has been working on your prompt.")
+        case .waiting?: return ("Waiting for you", "How long the agent has been waiting for your answer.")
+        case .idle?, .done?, .error?: return ("Idle", "How long since the agent finished. It waits for your next prompt.")
+        default: return ("Running", "How long the command has been running.")
+        }
+    }
+}
+
 /// What a session is (shell, agent, service, port forward, tool), at the start of its row. Which
 /// agent it is the status mark beside it already says.
 struct SessionKindIcon: View {
@@ -625,7 +703,7 @@ struct SessionKindIcon: View {
     var body: some View {
         Image(systemName: session.kind.symbol).font(.system(size: 10.5, weight: .medium)).foregroundStyle(Tok.text3)
             .frame(width: 14, height: 14)
-            .help(session.kind.singular)
+            .tip(session.kind.singular)
             .accessibilityLabel(session.kind.singular)
     }
 }
@@ -647,7 +725,7 @@ struct NewSessionBar: View {
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
             .buttonStyle(.plain)
-            .help("New shell" + model.keyTip("new_shell"))
+            .tip("New shell" + model.keyTip("new_shell"))
             .autoID("new.shell")
 
             Button { model.dropdown = model.dropdown == .newSession ? nil : .newSession } label: {
@@ -662,7 +740,7 @@ struct NewSessionBar: View {
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
             .buttonStyle(.plain)
-            .help("New agent, service, port forward or tool" + model.keyTip("new_session"))
+            .tip("New agent, service, port forward or tool" + model.keyTip("new_session"))
             .autoID("new.menu")
         }
         .padding(8)

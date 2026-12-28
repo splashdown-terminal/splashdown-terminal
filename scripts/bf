@@ -598,6 +598,9 @@ def outline(nodes, depth=0, lines=None):
             if text:
                 text = " ".join(str(text).split())
                 parts.append(json.dumps(text[:160] + ("…" if len(text) > 160 else ""), ensure_ascii=False))
+        if node.get("help"):
+            text = " ".join(str(node["help"]).split())
+            parts.append("tip=" + json.dumps(text[:200] + ("…" if len(text) > 200 else ""), ensure_ascii=False))
         if node.get("disabled"):
             parts.append("(disabled)")
         if node.get("focused"):
@@ -775,7 +778,7 @@ def cmd_select(args):
 
 def cmd_settings(args):
     instance = need(Instance(args.name))
-    tabs = ("general", "appearance", "toolbar", "layout", "agents", "aliases", "environment", "secrets", "shortcuts", "about")
+    tabs = ("general", "appearance", "toolbar", "layout", "tooltips", "agents", "aliases", "environment", "secrets", "shortcuts", "about")
     if args.tab == "close":
         call(instance, {"cmd": "closeSettings"})
     elif args.tab not in tabs:

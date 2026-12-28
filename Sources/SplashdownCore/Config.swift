@@ -68,6 +68,28 @@ public enum SessionRowStyle: String, Codable, CaseIterable, Sendable {
 }
 
 /// User settings. Stored in `config` using Ghostty's `key = value` syntax.
+/// How long the pointer rests on something before its tooltip shows.
+public enum TooltipDelay: String, CaseIterable, Sendable {
+    case short, normal, long
+
+    public var title: String {
+        switch self {
+        case .short: return "Short"
+        case .normal: return "Normal"
+        case .long: return "Long"
+        }
+    }
+
+    /// For AppKit's `NSInitialToolTipDelay`, in milliseconds; nil leaves the Mac's own.
+    public var milliseconds: Int? {
+        switch self {
+        case .short: return 250
+        case .normal: return nil
+        case .long: return 2500
+        }
+    }
+}
+
 public struct Settings: Equatable, Sendable {
     public var fontFamily: String = ""
     public var fontSize: Double = 13
@@ -126,6 +148,14 @@ public struct Settings: Equatable, Sendable {
     /// Claude sessions show the conversation as text to read (what was asked, what was answered, one
     /// line for the work in between) above a strip of the terminal, instead of the terminal alone.
     public var agentCompactView: Bool = true
+    /// Tooltips when the pointer rests on a button, a label or a mark. Off: none anywhere.
+    public var tooltips: Bool = true
+    /// How long the pointer rests before a tooltip shows.
+    public var tooltipDelay: TooltipDelay = .normal
+    /// Tooltips also explain (what a mark means, why a run failed, what a click does); off: a few words.
+    public var tooltipDetail: Bool = true
+    /// Tooltips end with the button's keyboard shortcut, such as (⌘T).
+    public var tooltipShortcuts: Bool = true
     /// The values of the `keybind` lines, in the order of the file. See `KeyBindingSet`.
     public var keybinds: [String] = []
     /// The user's own agents (Settings > Agents); the built-in ones are in `AgentCatalog.builtIn`.
@@ -291,6 +321,14 @@ public enum ConfigFile {
                 if let v = bool(value) { s.agentStatusBar = v } else { bad(line, key, value) }
             case "agent-compact-view":
                 if let v = bool(value) { s.agentCompactView = v } else { bad(line, key, value) }
+            case "tooltips":
+                if let v = bool(value) { s.tooltips = v } else { bad(line, key, value) }
+            case "tooltip-delay":
+                if let v = TooltipDelay(rawValue: value) { s.tooltipDelay = v } else { bad(line, key, value) }
+            case "tooltip-detail":
+                if let v = bool(value) { s.tooltipDetail = v } else { bad(line, key, value) }
+            case "tooltip-shortcuts":
+                if let v = bool(value) { s.tooltipShortcuts = v } else { bad(line, key, value) }
             case "dictation-language":
                 if value.count <= 20, value.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) { s.dictationLanguage = value } else { bad(line, key, value) }
             case "keybind":
@@ -356,6 +394,10 @@ public enum ConfigFile {
         Entry(keys: ["sidebar-git"]) { String($0.sidebarGit) },
         Entry(keys: ["agent-status-bar"]) { String($0.agentStatusBar) },
         Entry(keys: ["agent-compact-view"]) { String($0.agentCompactView) },
+        Entry(keys: ["tooltips"]) { String($0.tooltips) },
+        Entry(keys: ["tooltip-delay"]) { $0.tooltipDelay.rawValue },
+        Entry(keys: ["tooltip-detail"]) { String($0.tooltipDetail) },
+        Entry(keys: ["tooltip-shortcuts"]) { String($0.tooltipShortcuts) },
     ]
 
     /// A whole new file with every setting.

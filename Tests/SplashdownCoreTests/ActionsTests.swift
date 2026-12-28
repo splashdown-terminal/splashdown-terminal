@@ -98,3 +98,116 @@ private func run(_ id: Int, _ workflow: String = "Release", status: String = "co
         #expect(Actions.slug(remoteURL: "/tmp/origin.git") == nil)
     }
 }
+
+@Suite struct RunFailureTests {
+    func job(_ name: String = "build", _ conclusion: String = "failure", steps: [(String, String?)] = []) -> ActionJob {
+        ActionJob(id: 1, name: name, conclusion: conclusion, steps: steps.map { ActionJob.Step(name: $0.0, conclusion: $0.1) })
+    }
+
+    func failed(_ conclusion: String = "failure") -> ActionRun { run(20, conclusion: conclusion, finishedAgo: 60) }
+
+    @Test func aFailedStepIsNamedByWhatItDoes() {
+        let tests = RunFailure.classify(run: failed(), jobs: [job(steps: [("Set up job", "success"), ("Run swift test", "failure"), ("Upload", "skipped")])])
+        #expect(tests.kind == .tests && tests.short == "tests failed")
+        #expect(tests.explanation.contains("“Run swift test”"))
+        #expect(RunFailure.classify(run: failed(), jobs: [job(steps: [("Compile", "failure")])]).short == "build failed")
+        #expect(RunFailure.classify(run: failed(), jobs: [job(steps: [("SwiftLint", "failure")])]).short == "lint failed")
+        #expect(RunFailure.classify(run: failed(), jobs: [job(steps: [("Notarize", "failure")])]).short == "signing failed")
+        #expect(RunFailure.classify(run: failed(), jobs: [job(steps: [("Deploy", "failure")])]).short == "“Deploy” failed")
+        // No failed step: the job's own name says what it was.
+        #expect(RunFailure.classify(run: failed(), jobs: [job("unit-tests", steps: [("Set up job", "success")])]).kind == .tests)
+        #expect(RunFailure.classify(run: failed(), jobs: []).short == "reason unknown")
+    }
+
+    @Test func aJobNoRunnerTookIsSaidSo() {
+        // GitHub's note says so…
+        let noted = RunFailure.classify(run: failed(), jobs: [job("release", steps: [])],
+                                        annotations: ["The job was not acquired by Runner of type self-hosted even after multiple attempts"])
+        #expect(noted.kind == .noRunner && noted.short == "no runner available")
+        #expect(noted.explanation.contains("not acquired by Runner"))
+        // …and a failed job that never ran a step means the same without one.
+        #expect(RunFailure.classify(run: failed(), jobs: [job("release", steps: [("Set up job", nil)])]).kind == .noRunner)
+        // Cancelled while it waited, with a note about the runner: no runner too.
+        #expect(RunFailure.classify(run: failed("cancelled"), jobs: [job("release", "cancelled")],
+                                    annotations: ["No runner matching the specified labels was found: macos-26"]).kind == .noRunner)
+    }
+
+    @Test func timeoutsCancelsBillingAndBrokenWorkflows() {
+        #expect(RunFailure.classify(run: failed("timed_out"), jobs: [job("test", "timed_out", steps: [("Run tests", "cancelled")])]).short == "timed out")
+        let cancelled = RunFailure.classify(run: failed("cancelled"), jobs: [job("test", "cancelled", steps: [("Run tests", "cancelled")])])
+        #expect(cancelled.kind == .cancelled)
+        #expect(RunFailure.classify(run: failed("cancelled"), jobs: [job("test", "cancelled")]).kind == .cancelled)
+        #expect(RunFailure.classify(run: failed(), jobs: [job()], annotations: ["The job was not started because your account is locked due to a billing issue."]).kind == .billing)
+        #expect(RunFailure.classify(run: failed("startup_failure"), jobs: []).short == "workflow file error")
+    }
+
+    @Test func gitHubsJobsAreRead() {
+        let json = #"{"jobs":[{"completedAt":"2026-12-01T10:00:00Z","conclusion":"failure","databaseId":42,"name":"build","startedAt":"2026-12-01T09:50:00Z","status":"completed","steps":[{"conclusion":"success","name":"Set up job","number":1,"status":"completed"},{"conclusion":"failure","name":"Test","number":2,"status":"completed"}],"url":"https://github.com/o/r/actions/runs/1/job/42"}]}"#
+        let jobs = ActionJob.decode(json)
+        #expect(jobs?.first?.databaseId == 42)
+        #expect(jobs?.first?.steps.map(\.name) == ["Set up job", "Test"])
+        #expect(ActionJob.decode("nonsense") == nil)
+    }
+
+    @Test func nowAndTheLastRunAreTwoLines() {
+        var status = ActionsStatus(runs: [run(21, status: "in_progress", startedAgo: 30), run(20, conclusion: "failure", finishedAgo: 600)], branch: "main")
+        #expect(status.currentTitle == "Building Release")
+        #expect(status.lastTitle == "Release failed")
+        #expect(status.lastNeedsReason)
+        status.lastFailure = RunFailure(kind: .tests, job: "build", step: "Run tests")
+        #expect(status.lastTitle == "Release failed · tests failed")
+        #expect(status.lastDetail(now: now).contains("A test step failed in job “build”, step “Run tests”."))
+        #expect(status.lastAge(now: now) == "10m ago")
+        // Queued runs are said to wait for a runner.
+        let queued = ActionsStatus(runs: [run(22, status: "queued", startedAgo: 598)], branch: "main")
+        #expect(queued.currentTitle == "Queued Release")
+        #expect(queued.lastTitle == nil)
+        #expect(queued.currentDetail(now: now).contains("queued for 9m 58s, waiting for a runner"))
+        // Nothing building: no current line; a passed run asks nothing more.
+        let passed = ActionsStatus(runs: [run(23, conclusion: "success", finishedAgo: 60)], branch: "main")
+        #expect(passed.currentTitle == nil && passed.lastTitle == "Release passed" && !passed.lastNeedsReason)
+        // A cancelled run whose reason is only that it was cancelled does not say it twice.
+        var cancelled = ActionsStatus(runs: [run(24, conclusion: "cancelled", finishedAgo: 60)], branch: "main")
+        cancelled.lastFailure = RunFailure(kind: .cancelled)
+        #expect(cancelled.lastTitle == "Release cancelled")
+    }
+}
+
+@Suite struct TooltipSettingsTests {
+    @Test func tooltipSettingsRoundTripThroughTheFile() {
+        let plain = Settings()
+        #expect(plain.tooltips && plain.tooltipDetail && plain.tooltipShortcuts && plain.tooltipDelay == .normal)
+        var s = Settings()
+        s.tooltips = false
+        s.tooltipDetail = false
+        s.tooltipShortcuts = false
+        s.tooltipDelay = .long
+        let text = ConfigFile.serialize(s)
+        #expect(text.contains("tooltips = false") && text.contains("tooltip-delay = long"))
+        let (back, diags) = ConfigFile.parse(text)
+        #expect(diags.isEmpty)
+        #expect(back == s)
+        #expect(ConfigFile.parse("tooltip-delay = soon").diagnostics.count == 1)
+        #expect(TooltipDelay.short.milliseconds == 250 && TooltipDelay.normal.milliseconds == nil)
+    }
+
+    @Test func repositoriesExplainTheirState() {
+        var repo = RepoStatus(root: "/p/proj")
+        repo.hasRemote = true
+        repo.tracked = true
+        repo.upstream = "origin/main"
+        repo.branch = "main"
+        repo.mainBranch = "main"
+        #expect(repo.changesExplanation == "No changes, and the same as origin/main.")
+        #expect(repo.branchExplanation == "Follows origin/main. This is the main branch.")
+        repo.changed = 2
+        #expect(repo.changesExplanation.hasPrefix("Changed, new or deleted files"))
+        repo.changed = 0
+        repo.behind = 1
+        #expect(repo.changesExplanation == "origin/main has 1 commit this checkout does not. Pull brings it in.")
+        repo.branch = "feature"
+        repo.tracked = false
+        repo.notInMain = 3
+        #expect(repo.branchExplanation == "Not on the remote yet: Commit & Push creates it there. 3 commits not in main yet: Merge to main brings them in.")
+    }
+}

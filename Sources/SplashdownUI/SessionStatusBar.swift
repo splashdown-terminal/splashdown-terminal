@@ -66,7 +66,7 @@ struct SessionStatusBar: View {
                     Text(promptLine(prompt, at: outlook.promptAt))
                         .font(.system(size: 11)).foregroundStyle(Tok.text3)
                         .lineLimit(1).truncationMode(.tail)
-                        .help("You asked\(outlook.promptAt.map { " " + ago($0) } ?? ""):\n\(prompt)")
+                        .tip("You asked\(outlook.promptAt.map { " " + ago($0) } ?? ""):\n\(prompt)")
                         .autoID("status.prompt")
                 }
                 Spacer(minLength: 6)
@@ -79,7 +79,7 @@ struct SessionStatusBar: View {
                 Text(outlook.detail ?? "")
                     .font(.system(size: 11)).foregroundStyle(Tok.text2)
                     .lineLimit(1).truncationMode(.tail)
-                    .help(outlook.detail ?? "")
+                    .tip(outlook.detail ?? "")
                 Spacer(minLength: 6)
                 // When the pane is narrow, the secondary buttons and then all of them show only their
                 // icon (the name is in the tooltip).
@@ -114,7 +114,7 @@ struct SessionStatusBar: View {
                 Text("Not done").font(.system(size: 11, weight: .medium))
             }
             .foregroundStyle(Tok.bad)
-            .help(error + "\n(Click to clear)")
+            .tip(error + "\n(Click to clear)")
             .onTapGesture { if let root { model.repoErrors[root] = nil } }
             .autoID("status.error")
         } else if let git = outlook.git {
@@ -124,7 +124,7 @@ struct SessionStatusBar: View {
                 Text(git).font(.system(size: 11)).lineLimit(1)
             }
             .foregroundStyle(outlook.gitTone == .attention ? Tok.warn : (outlook.gitTone == .problem ? Tok.bad : Tok.text3))
-            .help(git + (root.map { "\nIn \($0)" } ?? ""))
+            .tip(git + (root.map { "\nIn \($0)" } ?? ""))
             .autoID("status.git")
         }
     }
@@ -203,7 +203,7 @@ struct StatusStepButton: View {
         .disabled(disabled)
         .fixedSize()
         .onHover { hovering = $0 }
-        .help(iconOnly ? step.title + " — " + help : help)
+        .tip(iconOnly ? step.title + " — " + help : help)
         .accessibilityLabel(step.title)
         .autoID("status.\(step.id)")
     }

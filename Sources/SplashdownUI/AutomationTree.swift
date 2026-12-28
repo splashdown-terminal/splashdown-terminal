@@ -105,6 +105,8 @@ enum UITree {
             if let id { node["id"] = id }
             if let label { node["label"] = String(label.prefix(400)) }
             if let content { node["value"] = String(content.prefix(400)) }
+            // The tooltip, which SwiftUI also hands to accessibility as help.
+            if let help = text(ask(item, "accessibilityHelp")), help != label { node["help"] = String(help.prefix(400)) }
             // Finite only: JSON cannot carry infinity, and a node may report an unbounded rectangle.
             if frame.width > 0, frame.height > 0, [frame.minX, frame.minY, frame.width, frame.height].allSatisfy(\.isFinite) { node["frame"] = rounded(frame) }
             if (value(item, "isAccessibilityEnabled") as? NSNumber)?.boolValue == false,

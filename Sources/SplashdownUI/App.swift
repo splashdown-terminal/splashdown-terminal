@@ -1101,6 +1101,13 @@ final class AutomationServer {
             "repoResult": model.lastRepoResult,
             "repoActions": Dictionary(model.repos.compactMap { repo in model.repoActions[repo.root].map { (repo.name, $0.title) } },
                                   uniquingKeysWith: { first, _ in first }),
+            // The two lines the Git section draws: what builds now, and how the last run ended and why.
+            "repoActionsNow": Dictionary(model.repos.compactMap { repo in model.repoActions[repo.root].map { (repo.name, $0.currentTitle ?? "") } },
+                                     uniquingKeysWith: { first, _ in first }),
+            "repoActionsLast": Dictionary(model.repos.compactMap { repo in model.repoActions[repo.root].map { (repo.name, $0.lastTitle ?? "") } },
+                                      uniquingKeysWith: { first, _ in first }),
+            "tooltips": ["on": TooltipPrefs.shared.enabled, "detailed": TooltipPrefs.shared.detailed,
+                         "delay": UserDefaults.standard.object(forKey: "NSInitialToolTipDelay") as? Int ?? 0] as [String: Any],
             // What each sidebar row last drew: its name, "*" when drawn as selected, and its ⌘ number.
             "sidebarDrawn": ws.activeContext.map { model.orderedSessions(in: $0.id).map { session -> String in
                 let drawn = AutomationRegistry.shared.drawn[session.id] ?? [:]

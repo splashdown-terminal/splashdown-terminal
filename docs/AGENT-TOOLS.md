@@ -23,7 +23,7 @@ One file, Python 3 standard library only. `scripts/bf help` prints the list.
 | `bf key CHORD…` | `cmd+shift+a`, `return`, `escape`, `ctrl+3`, `tab`, `up`… |
 | `bf type TEXT [--enter]` | Types into whatever has the keyboard. |
 | `bf run [ACTION]` | Runs an action by its name in the settings file (`new_shell`, `toggle_inbox`) or its command id; without a name, lists all of them with their shortcuts. |
-| `bf select SESSION`, `bf settings [TAB or close]`, `bf resize WxH` | Shortcuts for common steps. Tabs: general, appearance, toolbar, layout, agents, aliases, environment, secrets, shortcuts, about. |
+| `bf select SESSION`, `bf settings [TAB or close]`, `bf resize WxH` | Shortcuts for common steps. Tabs: general, appearance, toolbar, layout, tooltips, agents, aliases, environment, secrets, shortcuts, about. |
 | `bf wait [--screen TEXT [--session S]] [--state KEY=VALUE] [--timeout 10]` | Waits for text in a terminal and/or a state value. Exit code 2 on timeout. Use it instead of `sleep`. |
 | `bf ctl ARGS…` | The copy's own `splashdownctl`, pointed at the copy (`bf ctl new --kind shell --name x`). |
 | `bf raw JSON` | Any automation command (below). |

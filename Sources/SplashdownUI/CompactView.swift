@@ -350,7 +350,7 @@ struct ViewModePicker: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(help)
+        .tip(help)
         .accessibilityLabel(title + " view")
         .accessibilityAddTraits(on ? .isSelected : [])
         .autoID(scope.isEmpty ? id : "\(id).\(scope)")
@@ -527,7 +527,7 @@ struct TurnView: View, Equatable {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(showWork ? "Hide the steps" : "Show each step Claude took")
+            .tip(showWork ? "Hide the steps" : "Show each step Claude took")
             .accessibilityLabel("Work: \(summary)")
             if showWork {
                 VStack(alignment: .leading, spacing: 4) {
@@ -540,12 +540,12 @@ struct TurnView: View, Equatable {
                                 Text(step.text + (step.failed ? " — failed" : "")).font(.system(size: 11.5))
                                     .foregroundStyle(step.failed ? Tok.bad : Tok.text2)
                                     .lineLimit(2)
-                                    .help(step.target ?? step.text)
+                                    .tip(step.target ?? step.text)
                             }
                         case .text(let text):
                             Text(TextUtil.oneLine(text, limit: 400)).font(.system(size: 11.5)).foregroundStyle(Tok.text2)
                                 .lineLimit(3).padding(.top, 2)
-                                .help(text)
+                                .tip(text)
                         default: EmptyView()
                         }
                     }

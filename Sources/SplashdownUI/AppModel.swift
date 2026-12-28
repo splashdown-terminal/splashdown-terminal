@@ -9,7 +9,7 @@ public typealias AppSettings = SplashdownCore.Settings
 public enum SidePanel: String, Sendable { case actions, tokens, skills, improve, todos }
 
 public enum SettingsTab: String, CaseIterable, Sendable {
-    case general, appearance, toolbar, layout, agents, aliases, environment, secrets, shortcuts, about
+    case general, appearance, toolbar, layout, tooltips, agents, aliases, environment, secrets, shortcuts, about
 
     var title: String {
         switch self {
@@ -17,6 +17,7 @@ public enum SettingsTab: String, CaseIterable, Sendable {
         case .appearance: return "Appearance"
         case .toolbar: return "Toolbar"
         case .layout: return "Layout"
+        case .tooltips: return "Tooltips"
         case .agents: return "Agents"
         case .aliases: return "Aliases"
         case .environment: return "Environment"
@@ -32,6 +33,7 @@ public enum SettingsTab: String, CaseIterable, Sendable {
         case .appearance: return "paintpalette"
         case .toolbar: return "menubar.rectangle"
         case .layout: return "rectangle.split.3x1"
+        case .tooltips: return "text.bubble"
         case .agents: return "sparkles"
         case .aliases: return "character.cursor.ibeam"
         case .environment: return "curlybraces"
@@ -97,7 +99,9 @@ public struct AppCommand: Identifiable {
 public final class AppModel: ObservableObject {
     @Published public var snapshot = Snapshot()
     private var pendingPuts: [String: DispatchWorkItem] = [:]
-    @Published public var settings = AppSettings()
+    @Published public var settings = AppSettings() {
+        didSet { if settings != oldValue { TooltipPrefs.shared.apply(settings) } }
+    }
     @Published public var connection: ConnectionState = .connecting
     @Published public var panel: SidePanel?
     @Published public var showSearch = false
@@ -178,6 +182,8 @@ public final class AppModel: ObservableObject {
     @Published public var repoActions: [String: ActionsStatus] = [:]
     var actionsCheckRunning = false
     var actionsCheckedAt: [String: Date] = [:]
+    /// Why finished runs failed, by run id. A finished run does not change, so each is asked about once.
+    var actionFailures: [Int: RunFailure] = [:]
     var repoScanRunning = false
     var repoFetchWanted = false
     var repoFetchedAt: [String: Date] = [:]
@@ -250,6 +256,8 @@ public final class AppModel: ObservableObject {
         self.ctlPath = ctlPath ?? beside ?? "splashdownctl"
         let loaded = ConfigFile.loadChecked(paths: paths)
         settings = loaded.settings
+        // Observers do not run during init.
+        TooltipPrefs.shared.apply(settings)
         lastConfigText = loaded.text
         applyKeys(loaded.settings.keybinds, problems: loaded.diagnostics.filter(\.isKeybind), announce: false)
         if !configProblems.isEmpty {

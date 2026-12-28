@@ -570,7 +570,7 @@ struct DictationLanguageMenu: View {
             Text(AppModel.languageName(current)).font(.system(size: 11.5)).foregroundStyle(Tok.text2).lineLimit(1)
         }
         .menuStyle(.borderlessButton).fixedSize()
-        .help("The language listened for. One at a time: change it here when you switch. Only languages installed for dictation on this Mac are listed.")
+        .tip("The language listened for. One at a time: change it here when you switch. Only languages installed for dictation on this Mac are listed.")
         .accessibilityLabel("Dictation language")
     }
 }
@@ -590,7 +590,7 @@ struct DictationProblem: View {
                 }
                 .autoID("dictation.settings")
                 .buttonStyle(QuietButtonStyle()).fixedSize()
-                .help("Dictation is near the bottom of Keyboard settings")
+                .tip("Dictation is near the bottom of Keyboard settings")
             }
         }
     }
@@ -645,11 +645,11 @@ struct DictationBar: View {
                 }
                 .autoID("dictation.mic")
                 Button("Discard") { model.cancelDictation() }.buttonStyle(QuietButtonStyle())
-                    .help("Throw away what was said (Esc)").autoID("dictation.cancel")
+                    .tip("Throw away what was said (Esc)").autoID("dictation.cancel")
                 Button("Send") { model.insertDictation(submit: true) }.buttonStyle(QuietButtonStyle())
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(state.transcript.isEmpty)
-                    .help("Type it into the session and press Return (⌘Return)").autoID("dictation.send")
+                    .tip("Type it into the session and press Return (⌘Return)").autoID("dictation.send")
                 Button { model.insertDictation() } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "arrow.right.to.line").font(.system(size: 11, weight: .semibold))
@@ -658,7 +658,7 @@ struct DictationBar: View {
                 }
                 .buttonStyle(PrimaryButtonStyle())
                 .disabled(state.transcript.isEmpty)
-                .help("Type it into the session. It is not sent until you press Return there.")
+                .tip("Type it into the session. It is not sent until you press Return there.")
                 .autoID("dictation.insert")
             }
         }
@@ -692,7 +692,7 @@ struct PromptDictationRow: View {
                 }
                 .autoID("prompt.dictation.mic")
                 Button("Done") { model.cancelDictation() }.buttonStyle(QuietButtonStyle())
-                    .help("Stop dictating. What was said stays in the prompt.").autoID("prompt.dictation.done")
+                    .tip("Stop dictating. What was said stays in the prompt.").autoID("prompt.dictation.done")
             }
             if case .failed(let message) = state.phase {
                 DictationProblem(message: message)

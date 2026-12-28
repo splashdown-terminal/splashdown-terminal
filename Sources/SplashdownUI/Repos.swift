@@ -100,19 +100,29 @@ extension AppModel {
         for root in due { actionsCheckedAt[root] = now }
         let branches = Dictionary(repos.map { ($0.root, $0.branch) }, uniquingKeysWith: { first, _ in first })
         actionsCheckRunning = true
+        let known = actionFailures
         DispatchQueue.global(qos: .utility).async { [weak self] in
             var found: [String: ActionsStatus?] = [:]
+            var reasons: [Int: RunFailure] = [:]
             for root in due {
                 guard let slug = Actions.slug(of: root), let runs = Actions.runs(slug: slug) else {
                     found[root] = .some(nil)
                     continue
                 }
-                let status = ActionsStatus(runs: runs, branch: branches[root] ?? nil)
+                var status = ActionsStatus(runs: runs, branch: branches[root] ?? nil)
+                // Why the last run did not pass: its jobs are asked about once, then remembered.
+                if status.lastNeedsReason, let last = status.last {
+                    if let reason = known[last.databaseId] ?? reasons[last.databaseId] ?? Actions.failure(slug: slug, run: last) {
+                        reasons[last.databaseId] = reason
+                        status.lastFailure = reason
+                    }
+                }
                 found[root] = status.isEmpty ? .some(nil) : status
             }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.actionsCheckRunning = false
+                for (id, reason) in reasons { self.actionFailures[id] = reason }
                 let current = Set(self.repos.map(\.root))
                 for (root, status) in found where current.contains(root) && self.repoActions[root] != status {
                     self.repoActions[root] = status
@@ -288,7 +298,7 @@ struct SidebarEdge: View {
                          })
         }
         .frame(width: 5)
-        .help("Drag to change the width of the sidebar")
+        .tip("Drag to change the width of the sidebar")
         .accessibilityLabel("Sidebar width")
         .autoID("sidebar.resize")
     }
@@ -309,7 +319,7 @@ struct PanelEdge: View {
                          })
         }
         .frame(width: 5)
-        .help("Drag to change the width of the panel")
+        .tip("Drag to change the width of the panel")
         .accessibilityLabel("Panel width")
         .autoID("panel.resize")
     }
@@ -362,6 +372,17 @@ enum SessionActivity: String {
         case .idle: return "Idle"
         }
     }
+
+    /// One sentence more, for detailed tooltips.
+    var detail: String {
+        switch self {
+        case .stopped: return "The program is not running. Right-click ▸ Start to run it."
+        case .failed: return "The program ended with an error. Press Return in it, or right-click ▸ Start, to run it again."
+        case .input: return "It asks you something. Go to the session to answer."
+        case .busy: return "Something is running or the agent is working on your prompt."
+        case .idle: return "Running, with nothing going on. An agent here has finished and waits for your next prompt."
+        }
+    }
 }
 
 struct ActivityIcon: View {
@@ -372,7 +393,7 @@ struct ActivityIcon: View {
             .font(.system(size: activity == .input ? 11 : 8.5, weight: .semibold))
             .foregroundStyle(activity.color)
             .frame(width: 13, height: 14)
-            .help(activity.explanation)
+            .tip(activity.explanation, more: activity.detail)
             .accessibilityLabel(activity.explanation)
     }
 }
@@ -389,7 +410,7 @@ struct BranchSync: View {
                 if behind > 0 { mark("arrow.down", behind, Tok.warn) }
             }
             .fixedSize()
-            .help([ahead > 0 ? "\(ahead) commit\(ahead == 1 ? "" : "s") to push" : nil,
+            .tip([ahead > 0 ? "\(ahead) commit\(ahead == 1 ? "" : "s") to push" : nil,
                    behind > 0 ? "\(behind) commit\(behind == 1 ? "" : "s") to pull" : nil].compactMap { $0 }.joined(separator: ", "))
         }
     }
@@ -413,7 +434,7 @@ struct ActivityBadge: View {
             .foregroundStyle(activity == .idle || activity == .stopped ? Tok.text2 : activity.color)
             .frame(width: 10, height: 10)
             .background(Circle().fill(Tok.bg1))
-            .help(activity.explanation)
+            // No tooltip of its own: it sits in the mark of a sidebar row, whose tooltip says it.
     }
 }
 
@@ -450,7 +471,7 @@ struct ModeIcon: View {
         }
         .foregroundStyle(ModeIcon.color(mode))
         .fixedSize()
-        .help(mode.explanation)
+        .tip(mode.explanation)
         .accessibilityLabel("Mode: \(mode.label)")
     }
 }
@@ -476,6 +497,8 @@ struct SessionFootline: View {
                 }
                 .foregroundStyle(Self.isMain(branch) ? Tok.text3 : Tok.sideBranch)
                 .layoutPriority(1)
+                .tip(SessionTips.branch(branch, ahead: ahead ?? 0, behind: behind ?? 0),
+                     more: SessionTips.branchMore(branch, ahead: ahead ?? 0, behind: behind ?? 0))
                 BranchSync(ahead: ahead ?? 0, behind: behind ?? 0)
             }
             Spacer(minLength: 4)
@@ -483,6 +506,7 @@ struct SessionFootline: View {
                 ElapsedClock(runtime: runtime,
                              color: NSColor(runtime?.agentState == .working ? Tok.violet : (runtime?.agentState == .waiting ? Tok.warn : Tok.text3)))
                     .fixedSize()
+                    .tip(SessionTips.elapsed(runtime).0, more: SessionTips.elapsed(runtime).1)
             }
         }
         .foregroundStyle(Tok.text3)
@@ -591,6 +615,8 @@ struct RepoSection: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 5) {
                     Text("GIT").font(.system(size: 10, weight: .semibold)).tracking(0.6).foregroundStyle(Tok.text3)
+                        .tip("Git for the focused session's repository",
+                             more: "Its branch, what is not committed or pushed, GitHub Actions, and buttons to pull, commit and push. Shown or hidden in Settings ▸ Layout.")
                     if model.repos.count > 1 {
                         Menu {
                             ForEach(model.repos, id: \.root) { other in
@@ -603,7 +629,7 @@ struct RepoSection: View {
                             Text("\(model.repos.count) repos").font(.system(size: 10, weight: .medium)).foregroundStyle(Tok.text3)
                         }
                         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                        .help("The context's other repositories: choosing one shows a session that works there")
+                        .tip("The context's other repositories: choosing one shows a session that works there")
                         .autoID("repos.pick")
                     }
                     Spacer()
@@ -627,6 +653,8 @@ struct RepoSection: View {
                     Text(repo.changesLine).font(.system(size: 11)).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 0)
                 }
+                .contentShape(Rectangle())
+                .tip(repo.changesLine, more: repo.changesExplanation)
                 .foregroundStyle(repo.hasConflicts ? Tok.bad : (repo.changed > 0 ? Tok.warn : Tok.text3))
                 .padding(.horizontal, 8)
                 .accessibilityElement(children: .combine)
@@ -712,7 +740,7 @@ struct GitQuestionView: View {
             .frame(maxHeight: 150)
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
-            .help(question.settings.map(\.line).joined(separator: "\n"))
+            .tip(question.settings.map(\.line).joined(separator: "\n"))
             Button(action: allow) {
                 Text("Allow").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Tok.text)
                     .frame(maxWidth: .infinity).frame(height: 24)
@@ -722,7 +750,7 @@ struct GitQuestionView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Allow exactly these settings in this repository. If they change, you are asked again.")
+            .tip("Allow exactly these settings in this repository. If they change, you are asked again.")
             .accessibilityLabel("Allow the programs in this repository's git settings")
             .autoID("repos.allow")
         }
@@ -765,7 +793,7 @@ struct RepoTaskButton: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .help(enabled ? help : (busy ? "Busy in \(repo.name)…" : "Nothing to \(task.title.lowercased()) — " + help))
+        .tip(enabled ? help : (busy ? "Busy in \(repo.name)…" : "Nothing to \(task.title.lowercased()) — " + help))
         .accessibilityLabel(label)
         .autoID("repos.\(task.rawValue)")
     }
@@ -789,8 +817,11 @@ struct RepoRow: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "shippingbox").font(.system(size: 10.5, weight: .medium)).foregroundStyle(Tok.text3).frame(width: 14)
-            Text(repo.name).font(.system(size: 12, weight: .medium)).foregroundStyle(Tok.text).lineLimit(1).truncationMode(.middle)
+            Group {
+                Image(systemName: "shippingbox").font(.system(size: 10.5, weight: .medium)).foregroundStyle(Tok.text3).frame(width: 14)
+                Text(repo.name).font(.system(size: 12, weight: .medium)).foregroundStyle(Tok.text).lineLimit(1).truncationMode(.middle)
+            }
+            .tip("Repository \(repo.name)", more: PathDisplay.short(repo.root) + (repo.hasRemote ? "" : "\nNo remote."))
             if let branch = repo.branch {
                 HStack(spacing: 2) {
                     Image(systemName: "arrow.triangle.branch").font(.system(size: 9, weight: .semibold))
@@ -798,9 +829,11 @@ struct RepoRow: View {
                 }
                 .foregroundStyle(branch == repo.mainBranch ? Tok.text2 : Tok.accent)
                 .layoutPriority(-1)
+                .tip("Branch \(branch)", more: repo.branchExplanation)
                 .autoID("repo.branch")
             } else {
                 Text("no branch").font(.system(size: 10.5)).foregroundStyle(Tok.warn)
+                    .tip("No branch", more: repo.branchExplanation)
             }
             Spacer(minLength: 4)
             if busy {
@@ -808,20 +841,34 @@ struct RepoRow: View {
             } else {
                 if repo.question != nil {
                     Image(systemName: "hand.raised.fill").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(Tok.warn)
+                        .tip("Waiting for you to allow its git settings", more: repo.changesExplanation)
                 }
-                if repo.hasConflicts { mark("exclamationmark.triangle.fill", repo.conflicted > 0 ? "\(repo.conflicted)" : "", Tok.bad) }
-                if repo.changed > 0 { mark("pencil", "\(repo.changed)", Tok.warn) }
-                if repo.ahead > 0 { mark("arrow.up", "\(repo.ahead)", Tok.accent) }
-                if repo.behind > 0 { mark("arrow.down", "\(repo.behind)", Tok.text2) }
+                if repo.hasConflicts {
+                    mark("exclamationmark.triangle.fill", repo.conflicted > 0 ? "\(repo.conflicted)" : "", Tok.bad)
+                        .tip(repo.conflicted > 0 ? "\(repo.conflicted) file\(repo.conflicted == 1 ? "" : "s") in conflict" : "Conflicts", more: repo.changesExplanation)
+                }
+                if repo.changed > 0 {
+                    mark("pencil", "\(repo.changed)", Tok.warn)
+                        .tip("\(repo.changed) file\(repo.changed == 1 ? "" : "s") not committed", more: "Changed, new or deleted files that are in no commit yet.")
+                }
+                if repo.ahead > 0 {
+                    mark("arrow.up", "\(repo.ahead)", Tok.accent)
+                        .tip("\(repo.ahead) commit\(repo.ahead == 1 ? "" : "s") to push", more: "Committed here, not on \(repo.upstream ?? "the remote") yet.")
+                }
+                if repo.behind > 0 {
+                    mark("arrow.down", "\(repo.behind)", Tok.text2)
+                        .tip("\(repo.behind) commit\(repo.behind == 1 ? "" : "s") to pull", more: "On \(repo.upstream ?? "the remote"), not here yet. Pull brings them in.")
+                }
                 if repo.question == nil, !repo.hasConflicts, repo.changed == 0, repo.ahead == 0, repo.behind == 0 {
                     Image(systemName: "checkmark").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(Tok.text3)
+                        .tip("In step", more: repo.changesExplanation)
                 }
             }
         }
         .padding(.horizontal, 8)
         .frame(height: 24)
         .contentShape(Rectangle())
-        .help("\(PathDisplay.short(repo.root)) — \(repo.summary)")
+        .tip("\(PathDisplay.short(repo.root)) — \(repo.summary)")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(repo.name), \(repo.summary)")
         .autoID("repo.\(repo.name)")
@@ -837,50 +884,67 @@ struct RepoRow: View {
     }
 }
 
-/// The line under a repository saying what GitHub Actions is doing there.
+/// The lines under a repository saying what GitHub Actions is doing there, one for now and one for
+/// how the last run ended, so a red result stays in sight, with its reason, while the fix builds.
 ///
-/// Nothing builds: the last run's mark and result ("✓ Release passed · 2h ago").
-/// Something builds: a spinner, which workflows, how long the oldest has been going, and a small
-/// mark for how the run before ended, so a red one stays in sight while the fix builds.
+///     ◌ Building Release                 2m 14s      only while something builds or waits
+///     ✕ Release failed · tests failed    2h ago      the last finished run, and why it did not pass
 struct ActionsLine: View {
     var repo: String
     var status: ActionsStatus
 
     var body: some View {
-        Button {
-            if let link = status.link ?? status.last?.url, let url = URL(string: link) { NSWorkspace.shared.open(url) }
-        } label: {
-            TimelineView(.periodic(from: .now, by: status.building ? 1 : 30)) { context in
-                HStack(spacing: 5) {
-                    lead.frame(width: 14)
-                    Text(status.title).font(.system(size: 10.5, weight: status.building ? .medium : .regular))
-                        .foregroundStyle(status.building ? Tok.violet : (status.outcome == .failed ? Tok.bad : Tok.text2))
+        VStack(alignment: .leading, spacing: 0) {
+            if let current = status.currentTitle {
+                row(link: status.link, id: "actions.\(repo).now",
+                    tip: current, more: status.currentDetail() + "\nClick to open it on GitHub") { date in
+                    ProgressView().controlSize(.mini).scaleEffect(0.75).frame(width: 14)
+                    Text(current).font(.system(size: 10.5, weight: .medium)).foregroundStyle(Tok.violet)
                         .lineLimit(1).truncationMode(.tail).layoutPriority(1)
                     Spacer(minLength: 4)
-                    Text(status.age(now: context.date)).font(.system(size: 10.5)).monospacedDigit()
+                    Text(status.age(now: date)).font(.system(size: 10.5)).monospacedDigit()
                         .foregroundStyle(Tok.text3).lineLimit(1).fixedSize()
-                    if status.building, status.outcome != nil {
-                        Image(systemName: symbol).font(.system(size: 8.5, weight: .semibold)).foregroundStyle(color)
-                    }
                 }
+                .accessibilityLabel("GitHub Actions for \(repo) now: \(current), \(status.age())")
+            }
+            if let last = status.lastTitle {
+                row(link: status.last?.url, id: "actions.\(repo).last",
+                    tip: (status.building ? "Last finished: " : "") + last,
+                    more: status.lastDetail() + "\nClick to open it on GitHub") { date in
+                    Image(systemName: symbol).font(.system(size: 10, weight: .semibold)).foregroundStyle(color).frame(width: 14)
+                    // With a run going this line is the past: its mark and "30m ago" say so, and it is
+                    // quieter. No "Last:" in front, which left no room for the reason at sidebar width.
+                    Text(last).font(.system(size: 10.5))
+                        .foregroundStyle(status.outcome == .failed ? Tok.bad : Tok.text2)
+                        .opacity(status.building ? 0.85 : 1)
+                        .lineLimit(1).truncationMode(.tail).layoutPriority(1)
+                    Spacer(minLength: 4)
+                    Text(status.lastAge(now: date)).font(.system(size: 10.5)).monospacedDigit()
+                        .foregroundStyle(Tok.text3).lineLimit(1).fixedSize()
+                }
+                .accessibilityLabel("GitHub Actions for \(repo), last run: \(last), \(status.lastAge())")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .autoID("actions.\(repo)")
+    }
+
+    func row<Content: View>(link: String?, id: String, tip: String, more: String,
+                            @ViewBuilder content: @escaping (Date) -> Content) -> some View {
+        Button {
+            if let link, let url = URL(string: link) { NSWorkspace.shared.open(url) }
+        } label: {
+            TimelineView(.periodic(from: .now, by: status.building ? 1 : 30)) { context in
+                HStack(spacing: 5) { content(context.date) }
             }
             .padding(.horizontal, 8)
             .frame(height: 18)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(status.detail() + "\nClick to open it on GitHub")
+        .tip(tip, more: more)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("GitHub Actions for \(repo): \(status.title), \(status.age())")
-        .autoID("actions.\(repo)")
-    }
-
-    @ViewBuilder var lead: some View {
-        if status.building {
-            ProgressView().controlSize(.mini).scaleEffect(0.75)
-        } else {
-            Image(systemName: symbol).font(.system(size: 10, weight: .semibold)).foregroundStyle(color)
-        }
+        .autoID(id)
     }
 
     var symbol: String {

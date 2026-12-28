@@ -123,12 +123,12 @@ struct SkillsView: View {
                     Image(systemName: "ellipsis").font(.system(size: 11)).foregroundStyle(Tok.text2)
                 }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .help("Open, show or remove \(skill.name)")
+                .tip("Open, show or remove \(skill.name)")
                 .autoID("skill.menu")
             }
             if !skill.description.isEmpty {
                 Text(skill.description).font(.system(size: 11)).foregroundStyle(Tok.text2).lineLimit(2)
-                    .help(skill.description)
+                    .tip(skill.description)
             }
             HStack(spacing: 10) {
                 Label("\(here) here", systemImage: "terminal").foregroundStyle(here > 0 ? Tok.accent : Tok.text3)
@@ -151,23 +151,23 @@ struct SkillsView: View {
     func stateMenu(_ skill: SkillInfo, state: SkillState) -> some View {
         if case .plugin = skill.source {
             Text("via /plugin").font(.system(size: 10.5)).foregroundStyle(Tok.text3)
-                .help("A plugin's skills are switched on and off with its plugin, in Claude Code's /plugin")
+                .tip("A plugin's skills are switched on and off with its plugin, in Claude Code's /plugin")
         } else if skill.source == .synced {
             Text("from claude.ai").font(.system(size: 10.5)).foregroundStyle(Tok.text3)
-                .help("Synced from claude.ai and read-only here; manage it in claude.ai or Claude Code's /skills")
+                .tip("Synced from claude.ai and read-only here; manage it in claude.ai or Claude Code's /skills")
         } else {
             Menu {
                 ForEach(SkillState.allCases, id: \.self) { option in
                     Button { set(option, for: skill) } label: {
                         if option == state { Label(option.title, systemImage: "checkmark") } else { Text(option.title) }
                     }
-                    .help(option.detail)
+                    .tip(option.detail)
                 }
             } label: {
                 Text(state.title).font(.system(size: 11)).foregroundStyle(state == .on ? Tok.ok : (state == .off ? Tok.text3 : Tok.warn))
             }
             .menuStyle(.borderlessButton).fixedSize()
-            .help(state.detail + (states[skill.name].map { " (set in \($0.file.path))" } ?? ""))
+            .tip(state.detail + (states[skill.name].map { " (set in \($0.file.path))" } ?? ""))
             .autoID("skill.state")
         }
     }
@@ -302,7 +302,7 @@ struct AddSkillSheet: View {
                     Text("This project only").tag(true)
                 }
                 .pickerStyle(.radioGroup).labelsHidden()
-                .help(inProject ? "\(project)/.claude/skills" : claudeHome.appendingPathComponent("skills").path)
+                .tip(inProject ? "\(project)/.claude/skills" : claudeHome.appendingPathComponent("skills").path)
             }
             if let problem { Text(problem).font(.system(size: 11)).foregroundStyle(Tok.warn).fixedSize(horizontal: false, vertical: true) }
             HStack {

@@ -2,11 +2,16 @@ import SplashdownCore
 import Foundation
 import Testing
 
-/// Stand-in for the GitHub CLI: answers `gh run list` with whatever `~/runs.json` holds.
+/// Stand-in for the GitHub CLI: answers `gh run list` with whatever `~/runs.json` holds, `gh run view`
+/// (a run's jobs) with `~/jobs.json` and `gh api` (GitHub's notes on a job) with `~/notes.json`.
 private let standInGh = #"""
 #!/bin/sh
 echo "$*" >> "$HOME/gh-was-asked"
-cat "$HOME/runs.json"
+case "$1 $2" in
+  "run view") cat "$HOME/jobs.json" ;;
+  api*) cat "$HOME/notes.json" 2>/dev/null || echo "[]" ;;
+  *) cat "$HOME/runs.json" ;;
+esac
 """#
 
 @Suite struct ActionsUITests {
@@ -46,8 +51,31 @@ cat "$HOME/runs.json"
         let asked = (try? String(contentsOf: home.appendingPathComponent("gh-was-asked"), encoding: .utf8)) ?? ""
         #expect(asked.contains("run list -R o/proj"))
 
+        // The failed run's jobs, for when it is asked why.
+        try #"{"jobs":[{"databaseId":71,"name":"build-and-test","conclusion":"failure","steps":[{"name":"Set up job","conclusion":"success"},{"name":"Run tests","conclusion":"failure"},{"name":"Upload","conclusion":"skipped"}]}]}"#
+            .write(to: home.appendingPathComponent("jobs.json"), atomically: true, encoding: .utf8)
         try runs([(2, "Release", "in_progress", "", 2), (1, "Release", "completed", "failure", 30)]).write(to: file, atomically: true, encoding: .utf8)
         #expect(await app.wait("one building") { line() == "Building Release" })
+
+        // The last run failed in its test step: while the next one builds, that stays in sight on a
+        // line of its own, with the reason.
+        func now() -> String { (app.state["repoActionsNow"] as? [String: String])?["proj"] ?? "" }
+        func last() -> String { (app.state["repoActionsLast"] as? [String: String])?["proj"] ?? "" }
+        #expect(await app.wait("reason found") { now() == "Building Release" && last() == "Release failed · tests failed" })
+        let lines = try app.call(["cmd": "tree"])
+        func flat(_ list: [[String: Any]]) -> [[String: Any]] { list.flatMap { [$0] + flat($0["children"] as? [[String: Any]] ?? []) } }
+        let ids = flat(lines["nodes"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+        #expect(ids.contains("actions.proj.now") && ids.contains("actions.proj.last"))
+        let log = (try? String(contentsOf: home.appendingPathComponent("gh-was-asked"), encoding: .utf8)) ?? ""
+        #expect(log.contains("run view 1 -R o/proj --json jobs"))
+        #expect(log.contains("api repos/o/proj/check-runs/71/annotations"))
+        // A finished run does not change: its jobs are asked about once.
+        try runs([(3, "Release", "in_progress", "", 1), (1, "Release", "completed", "failure", 30)]).write(to: file, atomically: true, encoding: .utf8)
+        #expect(await app.wait("next check") {
+            ((try? String(contentsOf: home.appendingPathComponent("gh-was-asked"), encoding: .utf8)) ?? "").components(separatedBy: "run list").count > log.components(separatedBy: "run list").count + 1
+        })
+        let later = (try? String(contentsOf: home.appendingPathComponent("gh-was-asked"), encoding: .utf8)) ?? ""
+        #expect(later.components(separatedBy: "run view").count == 2, "\(later)")
 
         // How several runs at once and a failed one are put into words is checked without the app:
         // ActionsTests.twoAndThreeBuilding and ActionsTests.lastPassedAndFailed.

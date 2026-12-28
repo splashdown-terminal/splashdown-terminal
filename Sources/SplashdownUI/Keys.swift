@@ -245,7 +245,9 @@ extension AppModel {
     public func keyLabel(_ action: String) -> String { keys.shortcut(for: action) }
 
     /// The same for the end of a tooltip: ` (⇧⌘A)`.
+    /// Nothing when Settings ▸ Tooltips leaves shortcuts out.
     public func keyTip(_ action: String) -> String {
+        guard settings.tooltipShortcuts else { return "" }
         let label = keyLabel(action)
         return label.isEmpty ? "" : " (\(label))"
     }
@@ -258,6 +260,7 @@ extension AppModel {
     }
 
     var searchKeyTip: String {
+        guard settings.tooltipShortcuts else { return "" }
         let label = shortcut(of: .search)
         return label.isEmpty ? "" : " (\(label))"
     }
@@ -676,12 +679,12 @@ struct KeysSettings: View {
                     ForEach(triggers, id: \.self) { keycap($0.display) }
                     if model.keys.isChanged(action.name) {
                         Button("Reset") { model.setKeys(action.name, to: nil) }
-                            .buttonStyle(QuietButtonStyle()).help("Back to \(action.defaultTriggers.map(\.display).joined(separator: ", ").ifEmpty("no shortcut"))")
+                            .buttonStyle(QuietButtonStyle()).tip("Back to \(action.defaultTriggers.map(\.display).joined(separator: ", ").ifEmpty("no shortcut"))")
                             .autoID("keys.reset.\(action.name)")
                     }
                     if !triggers.isEmpty {
                         Button("Remove") { model.setKeys(action.name, to: []) }
-                            .buttonStyle(QuietButtonStyle()).help("Leave this action without a shortcut; the keys then go to the terminal")
+                            .buttonStyle(QuietButtonStyle()).tip("Leave this action without a shortcut; the keys then go to the terminal")
                             .autoID("keys.remove.\(action.name)")
                     }
                     Button("Record") { startRecording(action.name) }

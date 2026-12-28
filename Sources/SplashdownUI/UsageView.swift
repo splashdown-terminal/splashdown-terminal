@@ -122,7 +122,7 @@ struct TotalsCard: View {
                     Spacer()
                     if !costs.isEmpty {
                         Text("≈ " + TokenFormat.cost(costs.reduce(0, +))).font(.system(size: 13, weight: .medium)).monospacedDigit().foregroundStyle(Tok.text2)
-                            .help("What these conversations would cost at API list prices, as estimated by Claude Code. A subscription is not billed this way.")
+                            .tip("What these conversations would cost at API list prices, as estimated by Claude Code. A subscription is not billed this way.")
                     }
                 }
                 TokenBreakdown(usage: usages.reduce(into: TokenUsage()) { sum, part in
@@ -155,7 +155,7 @@ struct WeekShareFact: View {
             Spacer()
             Text("≈ " + TokenFormat.percent(percent)).font(.system(size: 11.5, weight: .medium)).monospacedDigit().foregroundStyle(Tok.text)
         }
-        .help(WeekShareFact.explanation)
+        .tip(WeekShareFact.explanation)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Share of this week's limit: about \(TokenFormat.percent(percent))")
     }
@@ -247,7 +247,7 @@ struct TopSessionRow: View {
                     if let percent = usage.weekPercent {
                         Text(TokenFormat.percent(percent)).font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundStyle(Tok.text2)
                             .frame(minWidth: 34, alignment: .trailing)
-                            .help("About \(TokenFormat.percent(percent)) of this week's limit. " + WeekShareFact.explanation)
+                            .tip("About \(TokenFormat.percent(percent)) of this week's limit. " + WeekShareFact.explanation)
                     }
                 }
                 UsageBar(fraction: Double(usage.total) / Double(most), color: Tok.accent.opacity(0.8)).padding(.leading, 16)
@@ -259,7 +259,7 @@ struct TopSessionRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help("Go to \(session.name)")
+        .tip("Go to \(session.name)")
         .accessibilityLabel("\(rank). \(session.name), \(TokenFormat.short(usage.total)) tokens"
                             + (usage.weekPercent.map { ", about \(TokenFormat.percent($0)) of this week's limit" } ?? ""))
         .autoID("tokens.top.\(rank)")
@@ -310,7 +310,7 @@ struct SelectedSessionCard: View {
             Spacer()
             if let cost = usage.costUSD {
                 Text("≈ " + TokenFormat.cost(cost)).font(.system(size: 13, weight: .medium)).monospacedDigit().foregroundStyle(Tok.text2)
-                    .help("At API list prices, as estimated by Claude Code.")
+                    .tip("At API list prices, as estimated by Claude Code.")
             }
         }
         TokenBreakdown(usage: usage)

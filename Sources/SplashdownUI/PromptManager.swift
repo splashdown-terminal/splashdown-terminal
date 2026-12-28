@@ -574,7 +574,7 @@ struct AfterEachPromptRow: View {
             Toggle("", isOn: Binding(get: { on && !text.isEmpty }, set: { model.setPromptFooter(on: $0) }))
                 .labelsHidden().toggleStyle(.switch).controlSize(.mini)
                 .disabled(text.isEmpty)
-                .help(text.isEmpty ? "Write the text first" : (on ? "On: added after every prompt. Click to switch off" : "Off: the text is kept but not added"))
+                .tip(text.isEmpty ? "Write the text first" : (on ? "On: added after every prompt. Click to switch off" : "Off: the text is kept but not added"))
                 .autoID("prompts.footer.toggle")
         }
         .padding(.leading, 8).padding(.trailing, 6)
@@ -582,7 +582,7 @@ struct AfterEachPromptRow: View {
         .background(model.sheet == .promptFooter ? Tok.selected : (hovering ? Tok.hover : Color.clear))
         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         .onHover { hovering = $0 }
-        .help("Text added after every prompt you send, drop or copy")
+        .tip("Text added after every prompt you send, drop or copy")
         .accessibilityElement(children: .contain)
         .accessibilityLabel("After each prompt, \(text.isEmpty ? "not set" : (on ? "on" : "off"))")
     }
@@ -607,7 +607,7 @@ struct AfterEachPromptEditor: View {
                 }
                 Toggle("", isOn: on).labelsHidden().toggleStyle(.switch).controlSize(.mini)
                     .disabled(empty)
-                    .help(empty ? "Write the text first" : (on.wrappedValue ? "On: added after every prompt" : "Off: the text is kept but not added"))
+                    .tip(empty ? "Write the text first" : (on.wrappedValue ? "On: added after every prompt" : "Off: the text is kept but not added"))
                     .autoID("prompts.after.toggle")
             }
             Text("This text is added after every prompt you send, drop or copy, with a blank line before it. Switch it off to keep the text without adding it. Variables like {{git_branch}} work here too.")
@@ -637,7 +637,7 @@ struct AfterEachPromptEditor: View {
             HStack(spacing: 8) {
                 if !model.library.footer.isEmpty {
                     Button("Clear") { model.setPromptFooter("") }.buttonStyle(QuietButtonStyle())
-                        .help("Removes the text")
+                        .tip("Removes the text")
                         .autoID("prompts.after.clear")
                 }
                 Spacer()
@@ -678,7 +678,7 @@ struct PromptListColumn: View {
                 if model.promptScope == .trash {
                     if !prompts.isEmpty {
                         Button("Empty") { model.emptyPromptTrash() }.buttonStyle(QuietButtonStyle())
-                            .help("Delete these prompts for good")
+                            .tip("Delete these prompts for good")
                             .autoID("prompts.emptytrash")
                     }
                 } else {
@@ -692,7 +692,7 @@ struct PromptListColumn: View {
                         Image(systemName: "arrow.up.arrow.down").font(.system(size: 11, weight: .medium)).foregroundStyle(Tok.text2)
                     }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .help("Sort by: \(model.promptSort.label)")
+                    .tip("Sort by: \(model.promptSort.label)")
                     .accessibilityLabel("Sort prompts")
                     IconButton(symbol: "square.and.pencil", help: "New prompt") { model.newPrompt() }
                         .autoID("prompts.new")
@@ -815,7 +815,7 @@ struct PromptRow: View {
         .onTapGesture { model.selectedPromptID = prompt.id }
         .onDrag { PromptDrag.provider(model, prompt) }
         .contextMenu { PromptMenu(model: model, prompt: prompt) }
-        .help(prompt.deletedAt == nil ? "Drag onto a session in the sidebar to type it there and go to that session" : "")
+        .tip(prompt.deletedAt == nil ? "Drag onto a session in the sidebar to type it there and go to that session" : "")
         .accessibilityElement(children: .combine)
         .accessibilityLabel(prompt.displayTitle + (prompt.lastUse.map { ", " + $0.long() } ?? ", not sent"))
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -936,7 +936,7 @@ struct PromptUseLabel: View {
             .foregroundStyle(use.editedSince ? Tok.warn : (use.submitted ? Tok.ok : Tok.text2))
             .fixedSize()
         }
-        .help(use.explanation)
+        .tip(use.explanation)
         .accessibilityLabel(use.long())
     }
 }
@@ -997,7 +997,7 @@ struct PromptEditor: View {
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden)
             .disabled(deleted)
-            .help("Move to another folder")
+            .tip("Move to another folder")
             Spacer(minLength: 4)
             if deleted {
                 Button("Restore") { model.restorePrompt(prompt.id) }.buttonStyle(QuietButtonStyle()).autoID("prompt.restore")
@@ -1037,7 +1037,7 @@ struct PromptEditor: View {
                 PromptUseLabel(use: use, long: !compact).autoID("prompt.sent")
             } else {
                 Text("Not sent yet").font(.system(size: 11)).foregroundStyle(Tok.text3).lineLimit(1).fixedSize()
-                    .help("This prompt has not been typed into or sent to any session.")
+                    .tip("This prompt has not been typed into or sent to any session.")
                     .autoID("prompt.sent")
             }
         }
@@ -1130,14 +1130,14 @@ struct PromptFooter: View {
                     FlowLayout(spacing: 4) {
                         ForEach(variables) { variable in
                             Pill(text: variable.name, color: PromptContext.builtIn.contains(variable.name) ? Tok.text2 : Tok.violet)
-                                .help(PromptContext.builtIn.contains(variable.name) ? "Filled in by itself" : "You are asked for this when sending")
+                                .tip(PromptContext.builtIn.contains(variable.name) ? "Filled in by itself" : "You are asked for this when sending")
                         }
                     }
                 }
                 Spacer(minLength: 6)
                 if model.library.addsFooter, !prompt.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Image(systemName: "text.append").font(.system(size: 11, weight: .medium)).foregroundStyle(Tok.accent)
-                        .help("The “After each prompt” text is added when this prompt is sent, dropped or copied")
+                        .tip("The “After each prompt” text is added when this prompt is sent, dropped or copied")
                         .autoID("prompt.aftertext")
                 }
                 Text(compact ? "~\(PromptTemplate.approximateTokens(prompt.body)) tokens"

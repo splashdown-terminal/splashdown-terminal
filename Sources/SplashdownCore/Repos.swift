@@ -53,6 +53,36 @@ public struct RepoStatus: Equatable, Sendable {
         return "Everything committed"
     }
 
+    /// What the changes line means and what to do about it, for its tooltip.
+    public var changesExplanation: String {
+        let remote = upstream ?? "the remote"
+        if question != nil { return "This repository's own git settings name programs to run. Splashdown runs no git here until you press Allow." }
+        if conflicted > 0 { return "Git stopped because the same lines changed on both sides. Commit lets Claude resolve them and commits the result." }
+        if upstreamConflicts { return "\(remote) changed the same lines as your commits. Resolve lets Claude bring them together here before anything is pushed." }
+        if operation == "rebase" { return "A rebase stopped part way. Resolve lets Claude finish it, or run git rebase --continue or --abort in a terminal." }
+        if operation == "merge" { return "A merge without conflicts waits to be committed. Commit finishes it." }
+        if changed > 0 { return "Changed, new or deleted files that are in no commit yet. Commit puts them in one; Commit & Push also sends it to \(remote)." }
+        if ahead > 0 { return "\(ahead) commit\(ahead == 1 ? " is" : "s are") here but not on \(remote) yet. Commit & Push sends \(ahead == 1 ? "it" : "them")." }
+        if behind > 0 { return "\(remote) has \(behind) commit\(behind == 1 ? "" : "s") this checkout does not. Pull brings \(behind == 1 ? "it" : "them") in." }
+        if !hasRemote { return "No changes. This repository has no remote, so there is nothing to push to." }
+        if !tracked { return "No changes. This branch has no upstream yet: Commit & Push creates it on the remote." }
+        return "No changes, and the same as \(remote)."
+    }
+
+    /// The branch, what it follows, and how it stands to main, for the branch's tooltip.
+    public var branchExplanation: String {
+        guard let branch else { return "No branch is checked out (a detached HEAD): commits made now belong to no branch." }
+        var lines: [String] = []
+        if let upstream, tracked { lines.append("Follows \(upstream).") }
+        else if hasRemote { lines.append("Not on the remote yet: Commit & Push creates it there.") }
+        if branch == mainBranch { lines.append("This is the main branch.") }
+        else if let main = mainBranch {
+            lines.append(notInMain > 0 ? "\(notInMain) commit\(notInMain == 1 ? "" : "s") not in \(main) yet: Merge to \(main) brings \(notInMain == 1 ? "it" : "them") in."
+                                         : "Everything here is already in \(main).")
+        }
+        return lines.joined(separator: " ")
+    }
+
     /// One line for the tooltip and for screen readers.
     public var summary: String {
         if question != nil { return "its git settings start programs" }

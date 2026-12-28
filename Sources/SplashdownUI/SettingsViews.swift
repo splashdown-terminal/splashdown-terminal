@@ -40,6 +40,7 @@ public struct SettingsView: View {
                 case .appearance: AppearanceSettings(model: model)
                 case .toolbar: ToolbarSettings(model: model)
                 case .layout: LayoutSettings(model: model)
+                case .tooltips: TooltipSettings(model: model)
                 case .agents: AgentSettings(model: model)
                 case .aliases: AliasEditor(model: model)
                 case .environment: EnvEditor(model: model)
@@ -437,6 +438,47 @@ struct LayoutSettings: View {
     }
 }
 
+struct TooltipSettings: View {
+    @ObservedObject var model: AppModel
+
+    func bind<T>(_ keyPath: WritableKeyPath<AppSettings, T>) -> Binding<T> {
+        Binding(get: { model.settings[keyPath: keyPath] }, set: { value in model.updateSettings { $0[keyPath: keyPath] = value } })
+    }
+
+    var body: some View {
+        let on = model.settings.tooltips
+        SettingsPage(title: "Tooltips", subtitle: "The text that shows when the pointer rests on a button, a label or a mark.") {
+            SettingGroup(title: "Tooltips") {
+                SettingRow(title: "Show tooltips", detail: "Off: no tooltips anywhere in Splashdown.") {
+                    Toggle("", isOn: bind(\.tooltips)).labelsHidden().toggleStyle(.switch)
+                        .autoID("setting.tooltips")
+                }
+                Divider().overlay(Tok.stroke)
+                SettingRow(title: "Delay", detail: "How long the pointer rests before a tooltip shows. Normal is the Mac's own.") {
+                    Picker("", selection: bind(\.tooltipDelay)) {
+                        ForEach(TooltipDelay.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented).labelsHidden().frame(width: 200)
+                    .disabled(!on)
+                    .autoID("setting.tooltipDelay")
+                }
+                Divider().overlay(Tok.stroke)
+                SettingRow(title: "Detailed tooltips", detail: "Also explain: what a mark means, why a GitHub run failed, what a click does. Off: a few words.") {
+                    Toggle("", isOn: bind(\.tooltipDetail)).labelsHidden().toggleStyle(.switch)
+                        .disabled(!on)
+                        .autoID("setting.tooltipDetail")
+                }
+                Divider().overlay(Tok.stroke)
+                SettingRow(title: "Show keyboard shortcuts", detail: "A button's tooltip ends with its shortcut, such as (\(model.keyLabel("new_shell").isEmpty ? "⌘T" : model.keyLabel("new_shell"))).") {
+                    Toggle("", isOn: bind(\.tooltipShortcuts)).labelsHidden().toggleStyle(.switch)
+                        .disabled(!on)
+                        .autoID("setting.tooltipShortcuts")
+                }
+            }
+        }
+    }
+}
+
 struct ThemeSwatch: View {
     var theme: TerminalTheme
     var selected: Bool
@@ -498,7 +540,7 @@ struct GroupPicker: View {
         Menu {
             Section("Move to") {
                 Button { if EntryGroup(scope) != .global { scope = global } } label: { item("Global", selected: EntryGroup(scope) == .global, symbol: "globe") }
-                    .help(globalHelp)
+                    .tip(globalHelp)
             }
             if !model.workspace.contexts.isEmpty {
                 Section("Context") {
@@ -513,7 +555,7 @@ struct GroupPicker: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .frame(width: GroupPicker.width, height: 26)
-        .help("Move to Global or to a context")
+        .tip("Move to Global or to a context")
         .accessibilityLabel("Move to Global or to a context")
         .autoID("scope.picker")
     }
@@ -666,7 +708,7 @@ struct NewEntryRow: View {
                     Button("Add", action: save)
                         .buttonStyle(PrimaryButtonStyle())
                         .disabled(!ready).opacity(ready ? 1 : 0.4)
-                        .help(ready ? "Add it" : "Fill in both the name and the value first")
+                        .tip(ready ? "Add it" : "Fill in both the name and the value first")
                         .autoID("new.save")
                     IconButton(symbol: "xmark", help: "Don't add it", size: 10.5, action: cancel)
                         .autoID("new.cancel")
@@ -1119,7 +1161,7 @@ struct EnvEditor: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
                     Toggle("", isOn: row.system ? .constant(true) : $rows[index].enabled).labelsHidden().toggleStyle(.checkbox).frame(width: 22, alignment: .leading)
-                        .disabled(row.system).help(row.system ? "A line in ~/.zshrc is always on: delete it to take it out" : "On: sessions get it. Off: kept here, but not set.")
+                        .disabled(row.system).tip(row.system ? "A line in ~/.zshrc is always on: delete it to take it out" : "On: sessions get it. Off: kept here, but not set.")
                     HStack(spacing: 2) {
                         TextField("NAME", text: $rows[index].name)
                             .textFieldStyle(.plain).font(.system(size: 12.5, design: .monospaced))
@@ -1307,7 +1349,7 @@ struct SecretsEditor: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
                     Toggle("", isOn: $rows[index].enabled).labelsHidden().toggleStyle(.checkbox).frame(width: 22, alignment: .leading)
-                        .help("On: sessions get it. Off: kept in the Keychain, but not set.")
+                        .tip("On: sessions get it. Off: kept in the Keychain, but not set.")
                     HStack(spacing: 2) {
                         TextField("NAME", text: $rows[index].name)
                             .textFieldStyle(.plain).font(.system(size: 12.5, design: .monospaced))
@@ -1358,7 +1400,7 @@ struct SecretValueField: View {
             .textFieldStyle(.plain).font(.system(size: 12.5, design: .monospaced)).frame(maxWidth: .infinity)
             .onSubmit { flush() }
             if stored && !edited {
-                Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(Tok.ok).help("Stored in the Keychain")
+                Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(Tok.ok).tip("Stored in the Keychain")
             }
             CopyButton(what: "value", concealed: true, available: !draft.isEmpty || stored) { done in
                 // What is typed is what is copied; otherwise the Keychain's value, without showing it.
@@ -1466,7 +1508,7 @@ struct CopyButton: View {
         .buttonStyle(.plain)
         .opacity(available ? 1 : 0.35)
         .onHover { hovering = $0 }
-        .help(copied ? "Copied" : "Copy the \(what)")
+        .tip(copied ? "Copied" : "Copy the \(what)")
         .accessibilityLabel("Copy the \(what)")
     }
 }

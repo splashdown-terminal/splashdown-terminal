@@ -595,7 +595,7 @@ struct ImproveView: View {
                 Spacer(minLength: 4)
                 Button("Later") { model.putOff(suggestion) }.buttonStyle(.link).autoID("improve.later.\(number)")
                 Button("Not for me") { model.turnDown(suggestion) }.buttonStyle(.link).autoID("improve.dismiss.\(number)")
-                    .help("Not this, and nothing more of its kind")
+                    .tip("Not this, and nothing more of its kind")
             }
             .font(.system(size: 11.5)).controlSize(.small)
         }
@@ -635,7 +635,7 @@ struct ImproveView: View {
                 HStack(spacing: 8) {
                     Button { model.askClaude() } label: { Label("Ask Claude for more", systemImage: "sparkles") }
                         .buttonStyle(QuietButtonStyle()).font(.system(size: 11.5)).controlSize(.small).autoID("improve.ask")
-                        .help("Claude reads the numbers and your repeated prompts and proposes lines for CLAUDE.md, skills and habits")
+                        .tip("Claude reads the numbers and your repeated prompts and proposes lines for CLAUDE.md, skills and habits")
                     if let asked = model.activeContext.flatMap({ model.ledger.askedClaude[$0.id] }) {
                         Text("Asked \(PromptUse.when(asked))").font(.system(size: 11)).foregroundStyle(Tok.text3)
                     }

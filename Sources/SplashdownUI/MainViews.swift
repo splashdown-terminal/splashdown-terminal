@@ -267,7 +267,7 @@ struct ToolbarView: View {
                     .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Tok.stroke))
                 }
                 .buttonStyle(.plain)
-                .help("Search everything: sessions, prompts, output, commands" + model.searchKeyTip)
+                .tip("Search everything: sessions, prompts, output, commands" + model.searchKeyTip)
                 .autoID("toolbar.search")
             }
         }
@@ -394,7 +394,7 @@ struct ToolbarToggle: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(help)
+        .tip(help)
         .accessibilityLabel(count > 0 ? "\(label), \(count)" : label)
     }
 }

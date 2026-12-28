@@ -107,7 +107,7 @@ struct IconButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(help)
+        .tip(help)
         .accessibilityLabel(help)
     }
 }
@@ -321,5 +321,55 @@ struct CommandField: NSViewRepresentable {
             guard let field, field.window != nil, field.currentEditor() == nil else { return }
             field.claim()
         }
+    }
+}
+
+// MARK: - Tooltips
+
+/// What Settings ▸ Tooltips says, for every tooltip in the app. Shared rather than passed down: rows of
+/// the sidebar do not observe the model, and some windows have hosting views of their own.
+@MainActor
+final class TooltipPrefs: ObservableObject {
+    static let shared = TooltipPrefs()
+    @Published private(set) var enabled = true
+    @Published private(set) var detailed = true
+
+    func apply(_ settings: AppSettings) {
+        if enabled != settings.tooltips { enabled = settings.tooltips }
+        if detailed != settings.tooltipDetail { detailed = settings.tooltipDetail }
+        // AppKit shows SwiftUI's tooltips too and reads how long to wait from this default. It goes in
+        // the registration domain, which lives in memory only: nothing is written to the preferences
+        // file (which the installed app and a dev copy may share), and a `defaults write` still wins.
+        let key = "NSInitialToolTipDelay", defaults = UserDefaults.standard
+        var registered = defaults.volatileDomain(forName: UserDefaults.registrationDomain)
+        let wanted = settings.tooltipDelay.milliseconds
+        if registered[key] as? Int != wanted {
+            if let wanted { registered[key] = wanted } else { registered.removeValue(forKey: key) }
+            defaults.setVolatileDomain(registered, forName: UserDefaults.registrationDomain)
+        }
+    }
+}
+
+/// A tooltip that follows Settings ▸ Tooltips. `more` is the explanation shown only with detailed
+/// tooltips on. The view keeps the same structure either way, so switching does not reset its state.
+struct Tip: ViewModifier {
+    @ObservedObject private var prefs = TooltipPrefs.shared
+    var text: String
+    var more: String?
+
+    static func text(_ text: String, more: String?, detailed: Bool) -> String {
+        guard detailed, let more, !more.isEmpty else { return text }
+        return text.isEmpty ? more : text + "\n" + more
+    }
+
+    func body(content: Content) -> some View {
+        content.help(prefs.enabled ? Tip.text(text, more: more, detailed: prefs.detailed) : "")
+    }
+}
+
+extension View {
+    /// Use this instead of `.help`: it can be switched off and shortened in Settings ▸ Tooltips.
+    func tip(_ text: String, more: String? = nil) -> some View {
+        modifier(Tip(text: text, more: more))
     }
 }
