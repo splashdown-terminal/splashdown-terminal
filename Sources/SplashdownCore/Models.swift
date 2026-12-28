@@ -453,11 +453,20 @@ public indirect enum PaneLayout: Codable, Equatable, Sendable {
         }
     }
 
+    /// How far a border can be dragged: neither pane gets less than a tenth.
+    public static func clampedRatio(_ ratio: Double) -> Double { min(0.9, max(0.1, ratio)) }
+
+    /// The ratios of the splits, in reading order: for tests and the automation state.
+    public var ratios: [Double] {
+        guard case .split(_, let ratio, let a, let b) = self else { return [] }
+        return [ratio] + a.ratios + b.ratios
+    }
+
     /// Sets the ratio of the split found by following `path` (false = first, true = second).
     public func settingRatio(_ newRatio: Double, at path: [Bool]) -> PaneLayout {
         guard case .split(let ax, let ratio, let a, let b) = self else { return self }
         guard let head = path.first else {
-            return .split(axis: ax, ratio: min(0.9, max(0.1, newRatio)), first: a, second: b)
+            return .split(axis: ax, ratio: PaneLayout.clampedRatio(newRatio), first: a, second: b)
         }
         let rest = Array(path.dropFirst())
         return head

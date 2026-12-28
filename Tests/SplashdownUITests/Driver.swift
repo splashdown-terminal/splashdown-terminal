@@ -148,10 +148,10 @@ final class AppDriver: @unchecked Sendable {
         ((try? call(["cmd": "ids"]))?["ids"] as? [String: [Double]])?[id]
     }
 
-    /// Presses on a named control, moves sideways by `dx` and lets go.
+    /// Presses on a named control, moves by `dx` (and `dy`, downwards) and lets go.
     /// Repeats until `done`: like a click, a press in a window that is not key yet can be spent on
     /// making it key, and a control that is still settling is not where it was a moment ago.
-    func drag(_ id: String, by dx: Double, until done: () -> Bool) async {
+    func drag(_ id: String, by dx: Double, dy: Double = 0, steps: Int = 0, until done: () -> Bool) async {
         for _ in 0..<5 {
             var last: [Double]?, point: [Double]?
             await wait("control \(id)") {
@@ -161,7 +161,7 @@ final class AppDriver: @unchecked Sendable {
                 return point != nil
             }
             guard let point else { return }
-            _ = try? call(["cmd": "drag", "x": point[0], "y": point[1], "toX": point[0] + dx])
+            _ = try? call(["cmd": "drag", "x": point[0], "y": point[1], "toX": point[0] + dx, "toY": point[1] + dy, "steps": steps])
             let deadline = Date().addingTimeInterval(1)
             while Date() < deadline {
                 if done() { return }

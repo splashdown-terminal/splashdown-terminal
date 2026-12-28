@@ -629,18 +629,22 @@ final class AutomationServer {
             if let x = request["x"] as? Double, let y = request["y"] as? Double { click(x: x, y: y, count: request["count"] as? Int ?? 1) }
             reply(["ok": true])
         case "drag":
-            // Presses at one point and lets go at another, with one move in between.
-            if let x = request["x"] as? Double, let y = request["y"] as? Double, let toX = request["toX"] as? Double,
-               let window = targetWindow() {
+            // Presses at one point and lets go at another (`toX`, and `toY` for up and down), with one
+            // move half way, or `steps` moves along the way as a hand makes them.
+            if let x = request["x"] as? Double, let y = request["y"] as? Double, let window = targetWindow() {
+                let toX = request["toX"] as? Double ?? x, toY = request["toY"] as? Double ?? y
                 let height = Double(window.contentView?.frame.height ?? window.frame.height)
-                func event(_ type: NSEvent.EventType, _ px: Double) -> NSEvent? {
-                    NSEvent.mouseEvent(with: type, location: NSPoint(x: px, y: height - y), modifierFlags: [],
-                                       timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                func event(_ type: NSEvent.EventType, _ fraction: Double) -> NSEvent? {
+                    NSEvent.mouseEvent(with: type, location: NSPoint(x: x + (toX - x) * fraction, y: height - (y + (toY - y) * fraction)),
+                                       modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                                        context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
                 }
-                if let move = event(.leftMouseDragged, (x + toX) / 2) { NSApp.postEvent(move, atStart: false) }
-                if let up = event(.leftMouseUp, toX) { NSApp.postEvent(up, atStart: false) }
-                if let down = event(.leftMouseDown, x) { NSApp.sendEvent(down) }
+                let steps = request["steps"] as? Int ?? 0
+                for fraction in steps > 0 ? (1...steps).map({ Double($0) / Double(steps) }) : [0.5] {
+                    if let move = event(.leftMouseDragged, fraction) { NSApp.postEvent(move, atStart: false) }
+                }
+                if let up = event(.leftMouseUp, 1) { NSApp.postEvent(up, atStart: false) }
+                if let down = event(.leftMouseDown, 0) { NSApp.sendEvent(down) }
             }
             reply(["ok": true])
         case "quit":
@@ -1031,6 +1035,7 @@ final class AutomationServer {
             "focusedName": model.focusedSession?.name ?? "",
             "panes": ws.activeContext?.layout?.sessionIDs ?? [],
             "layoutMode": model.layoutMode.rawValue,
+            "layoutRatios": ws.activeContext?.layout?.ratios ?? [],
             "layoutTree": ws.activeContext?.layout?.describe { id in ws.session(id)?.name ?? id } ?? "",
             "draggingSession": model.draggingSessionID.flatMap { ws.session($0)?.name } ?? "",
             "panel": model.panel?.rawValue ?? "",

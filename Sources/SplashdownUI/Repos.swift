@@ -267,25 +267,34 @@ extension AppModel {
 struct ResizeHandle: NSViewRepresentable {
     /// +1 when dragging right widens the part (sidebar), -1 when dragging left does (side panel).
     var direction: CGFloat
+    /// Up and down instead of sideways (the border between panes one above the other); `width` is then a height.
+    var vertical = false
     var width: () -> CGFloat
     var change: (CGFloat) -> Void
     var end: () -> Void
 
     final class Handle: NSView {
         var direction: CGFloat = 1
+        var vertical = false
         var width: () -> CGFloat = { 0 }
         var change: (CGFloat) -> Void = { _ in }
         var end: () -> Void = {}
 
-        override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
+        override func resetCursorRects() { addCursorRect(bounds, cursor: vertical ? .resizeUpDown : .resizeLeftRight) }
         override var mouseDownCanMoveWindow: Bool { false }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+        /// Along the drag, growing rightwards or downwards (the window counts y upwards).
+        func position(_ event: NSEvent) -> CGFloat { vertical ? -event.locationInWindow.y : event.locationInWindow.x }
+
         override func mouseDown(with event: NSEvent) {
-            let start = event.locationInWindow.x, initial = width()
+            let start = position(event), initial = width()
             // Follow the mouse here until the button comes up, so nothing else sees the drag.
+            var moved = false
             while let next = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
-                change(initial + (next.locationInWindow.x - start) * direction)
+                // A click without a move leaves the size as it was (a pane held at its smallest would otherwise shift).
+                if next.type == .leftMouseDragged { moved = true }
+                if moved { change(initial + (position(next) - start) * direction) }
                 if next.type == .leftMouseUp { break }
             }
             end()
@@ -295,6 +304,10 @@ struct ResizeHandle: NSViewRepresentable {
     func makeNSView(context: Context) -> Handle { Handle() }
     func updateNSView(_ view: Handle, context: Context) {
         view.direction = direction
+        if view.vertical != vertical {
+            view.vertical = vertical
+            view.window?.invalidateCursorRects(for: view)
+        }
         view.width = width
         view.change = change
         view.end = end

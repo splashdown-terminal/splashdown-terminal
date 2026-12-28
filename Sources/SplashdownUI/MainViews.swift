@@ -737,6 +737,8 @@ struct PaneTree: View {
     var layout: PaneLayout
     var path: [Bool]
     var single: Bool
+    /// While the border is dragged, the ratio shown now; the layout is saved once, when the mouse is let go.
+    @State private var liveRatio: Double?
 
     var body: some View {
         switch layout {
@@ -745,45 +747,46 @@ struct PaneTree: View {
         case .split(let axis, let ratio, let first, let second):
             GeometryReader { geo in
                 let total = axis == .horizontal ? geo.size.width : geo.size.height
-                let firstSize = max(80, min(total - 80, total * ratio))
+                let firstSize = PaneTree.firstSize(ratio: liveRatio ?? ratio, total: total)
                 let stack = axis == .horizontal ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
                 stack {
                     PaneTree(model: model, layout: first, path: path + [false], single: false)
                         .frame(width: axis == .horizontal ? firstSize : nil, height: axis == .vertical ? firstSize : nil)
-                    SplitHandle(axis: axis) { delta in
-                        model.setRatio((firstSize + delta) / max(1, total), at: path)
+                    SplitHandle(axis: axis, dragging: liveRatio != nil, size: { firstSize }) { size in
+                        liveRatio = PaneLayout.clampedRatio(size / max(1, total))
+                    } ended: {
+                        if let liveRatio { model.setRatio(liveRatio, at: path) }
+                        liveRatio = nil
                     }
+                    .autoID("pane.split." + (path.isEmpty ? "root" : path.map { $0 ? "2" : "1" }.joined()))
                     PaneTree(model: model, layout: second, path: path + [true], single: false)
                 }
             }
         }
     }
+
+    static func firstSize(ratio: Double, total: CGFloat) -> CGFloat {
+        max(80, min(total - 80, total * ratio))
+    }
 }
 
+/// The border between two panes. An AppKit view follows the drag itself until the button comes up:
+/// a SwiftUI gesture lost the pointer to the terminals on either side, and the border lagged behind.
 struct SplitHandle: View {
     var axis: SplitAxis
+    var dragging = false
+    /// The first pane's size along the axis when the drag begins.
+    var size: () -> CGFloat
     var drag: (CGFloat) -> Void
-    @State private var hovering = false
-    @State private var dragging = false
+    var ended: () -> Void
 
     var body: some View {
         Rectangle()
-            .fill(hovering || dragging ? Tok.accent : Tok.stroke)
+            .fill(dragging ? Tok.accent : Tok.stroke)
             .frame(width: axis == .horizontal ? 1 : nil, height: axis == .vertical ? 1 : nil)
             .overlay(
-                Rectangle().fill(Color.clear)
-                    .frame(width: axis == .horizontal ? 9 : nil, height: axis == .vertical ? 9 : nil)
-                    .contentShape(Rectangle())
-                    .onHover { inside in
-                        hovering = inside
-                        if inside { (axis == .horizontal ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown).push() } else { NSCursor.pop() }
-                    }
-                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                        .onChanged { value in
-                            dragging = true
-                            drag(axis == .horizontal ? value.translation.width : value.translation.height)
-                        }
-                        .onEnded { _ in dragging = false })
+                ResizeHandle(direction: 1, vertical: axis == .vertical, width: size, change: drag, end: ended)
+                    .frame(width: axis == .horizontal ? 7 : nil, height: axis == .vertical ? 7 : nil)
             )
             .zIndex(1)
     }

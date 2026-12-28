@@ -176,6 +176,38 @@ import Testing
         #expect(app.session(third)?["runState"] as? String == "running")
     }
 
+    /// The border between two panes stays under the pointer the whole way, however many moves the
+    /// drag is made of, sideways and up and down (a SwiftUI gesture lost the pointer to the terminals,
+    /// and each move once added the whole distance so far, so the border ran ahead).
+    @Test func theBorderBetweenPanesFollowsThePointer() async throws {
+        let app = try await AppDriver.start()
+        defer { app.cleanup() }
+        let a = await app.newShell()
+        let b = await app.newShell()
+        let c = await app.newShell()
+        _ = try app.call(["cmd": "layout", "tree": ["h", a, ["v", b, c]]])
+        await app.wait("three panes") { app.string("layoutTree") == "h(\(a),v(\(b),\(c)))" }
+        func place(_ id: String) -> [Double]? { (try? app.call(["cmd": "ids"])["ids"] as? [String: [Double]])?[id] }
+        func ratios() -> [Double] { app.state["layoutRatios"] as? [Double] ?? [] }
+        var side: [Double]?, middle: [Double]?
+        await app.wait("borders") { side = place("pane.split.root"); middle = place("pane.split.2"); return side != nil && middle != nil }
+        guard let side, let middle else { return }
+
+        await app.drag("pane.split.root", by: 120, steps: 8) {
+            guard let x = place("pane.split.root")?[0], let ratio = ratios().first else { return false }
+            return abs(x - (side[0] + 120)) <= 2 && ratio > 0.5
+        }
+        await app.drag("pane.split.root", by: -200, steps: 10) {
+            guard let x = place("pane.split.root")?[0], let ratio = ratios().first else { return false }
+            return abs(x - (side[0] - 80)) <= 2 && ratio < 0.5
+        }
+        // The border between the two panes on the right, downwards.
+        await app.drag("pane.split.2", by: 0, dy: 90, steps: 6) {
+            guard let y = place("pane.split.2")?[1], ratios().count == 2 else { return false }
+            return abs(y - (middle[1] + 90)) <= 2 && ratios()[1] > 0.5
+        }
+    }
+
     /// Single shows the selected session alone and keeps the panes; Multi shows them, and a session
     /// dropped on a pane's side goes beside it there.
     @Test func singleShowsOneSessionAndMultiArrangesThemByDropping() async throws {
