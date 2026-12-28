@@ -132,6 +132,10 @@ public final class AppModel: ObservableObject {
     @Published var skillsChanged = 0
     @Published public var dropdown: Dropdown?
     @Published public var zoomed = false
+    /// The session being dragged from the sidebar or a pane's header. While it is set, the panes in
+    /// Multi show where it would land. Cleared when the mouse button is let go (`beginSessionDrag`).
+    @Published public var draggingSessionID: ID?
+    private var sessionDragWatch: Timer?
     @Published public var toast: String?
     /// What the service said when it refused this app, if it did (it then shows no terminals).
     public var serviceRefusal: String?
@@ -764,6 +768,7 @@ public final class AppModel: ObservableObject {
         if var context = workspace.context(spec.contextID) {
             if let axis, let focused = context.focusedSessionID, let layout = context.layout, layout.contains(focused) {
                 context.layout = layout.splitting(focused, with: spec.id, axis: axis)
+                showSplits()
             } else if let focused = context.focusedSessionID, let layout = context.layout, layout.contains(focused) {
                 context.layout = layout.replacing(focused, with: spec.id)
             } else {
@@ -868,6 +873,101 @@ public final class AppModel: ObservableObject {
     }
 
     /// Hides the focused pane; the session keeps running and stays in the sidebar.
+    // MARK: Single and Multi
+
+    public var layoutMode: LayoutMode { settings.layoutMode }
+
+    /// The panes show where a dragged session would land: in Multi, with all panes in view.
+    var dropZonesShown: Bool { draggingSessionID != nil && layoutMode == .multi && !zoomed }
+
+    /// Single shows the selected session alone; Multi shows the context's panes. The panes are kept
+    /// either way, so going back to Multi finds them as they were left.
+    public func setLayoutMode(_ mode: LayoutMode) {
+        zoomed = false
+        showOverview = false
+        leavePrompts()
+        if mode != layoutMode {
+            if mode == .single { rememberArrangements() } else { restoreArrangements() }
+        }
+        updateSettings { $0.layoutMode = mode }
+        reportFocus()
+        focusTerminal()
+    }
+
+    /// Each context's panes as Multi left them. Selecting a session in Single shows it in the focused
+    /// pane's place, as it always has; going back to Multi puts the arrangement back. Kept while the
+    /// app runs: after a restart in Single, Multi shows the panes as Single last left them.
+    private var multiArrangements: [ID: (layout: PaneLayout, focused: ID?)] = [:]
+
+    private func rememberArrangements() {
+        multiArrangements = [:]
+        for context in workspace.contexts {
+            if let layout = context.layout { multiArrangements[context.id] = (layout, context.focusedSessionID) }
+        }
+    }
+
+    private func restoreArrangements() {
+        defer { multiArrangements = [:] }
+        for (id, saved) in multiArrangements {
+            guard var context = workspace.context(id) else { continue }
+            // Sessions closed or moved to another context meanwhile are left out.
+            let valid = Set(workspace.sessions(in: id).map(\.id))
+            guard let layout = saved.layout.pruned(keeping: valid) else { continue }
+            context.layout = layout
+            // The session looked at last in Single stays focused when it has a pane; otherwise the one focused before.
+            if !(context.focusedSessionID.map(layout.contains) ?? false) {
+                context.focusedSessionID = saved.focused.flatMap { layout.contains($0) ? $0 : nil } ?? layout.sessionIDs.first
+            }
+            putContext(context)
+        }
+    }
+
+    /// A drag of a session has started. A drag let go outside the window, or given up with Esc, tells
+    /// nobody here; the mouse button does, so it is watched until it is up.
+    func beginSessionDrag(_ id: ID) {
+        draggingPromptID = nil
+        draggingPromptFolderID = nil
+        draggingSessionID = id
+        sessionDragWatch?.invalidate()
+        let timer = Timer(timeInterval: 0.15, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, NSEvent.pressedMouseButtons & 1 == 0 else { return }
+                self.endSessionDrag()
+            }
+        }
+        // Common modes: AppKit runs its own loop while something is being dragged.
+        RunLoop.main.add(timer, forMode: .common)
+        sessionDragWatch = timer
+    }
+
+    func endSessionDrag() {
+        sessionDragWatch?.invalidate()
+        sessionDragWatch = nil
+        if draggingSessionID != nil { draggingSessionID = nil }
+    }
+
+    /// Puts a session beside a pane (or in its place) and focuses it: what dropping it there does.
+    @discardableResult
+    public func placeSession(_ id: ID, at edge: PaneEdge, of target: ID) -> Bool {
+        guard let session = workspace.session(id), var context = activeContext, session.contextID == context.id,
+              let layout = context.layout, layout.contains(target), id != target else { return false }
+        context.layout = layout.placing(id, at: edge, of: target)
+        context.focusedSessionID = id
+        putContext(context)
+        zoomed = false
+        showSplits()
+        reportFocus()
+        focusTerminal()
+        return true
+    }
+
+    /// A split only shows in Multi; one made in Single (⌘D, Open in Split Right) switches to it.
+    /// The split is made in what Single shows, so the arrangement remembered from Multi is let go.
+    func showSplits() {
+        multiArrangements = [:]
+        if layoutMode != .multi { updateSettings { $0.layoutMode = .multi } }
+    }
+
     public func closePane() {
         guard var context = activeContext, let id = focusedSessionID, let layout = context.layout else { return }
         guard layout.sessionIDs.count > 1 else {

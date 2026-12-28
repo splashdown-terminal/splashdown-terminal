@@ -224,6 +224,8 @@ public enum KeyActions {
             KeyAction("toggle_prompt_manager", "prompts", "Prompt Manager", "text.quote", .find, ["cmd+shift+p"]),
             KeyAction("new_prompt", "prompts.new", "New Prompt", "square.and.pencil", .find),
             KeyAction("toggle_dictation", "dictate", "Dictate", "mic", .find, ["cmd+shift+m"]),
+            KeyAction("layout_single", "layout.single", "Single: One Session at a Time", "rectangle", .find, keywords: "layout full window one pane"),
+            KeyAction("layout_multi", "layout.multi", "Multi: Sessions Side by Side", "rectangle.split.2x1", .find, keywords: "layout split panes tile below arrange drag"),
             KeyAction("toggle_overview", "overview", "Overview of All Sessions", "square.grid.2x2", .find, ["cmd+shift+o"]),
             KeyAction("toggle_compact_view", "compact", "Compact View of Claude Sessions", "text.alignleft", .find, ["cmd+shift+b"],
                       keywords: "default view conversation reading clutter terminal output"),
@@ -365,6 +367,7 @@ public enum KeyActions {
         MenuSpec(title: "View", entries: [
             .action("search_everything"), .action("toggle_inbox"), .action("toggle_usage"), .action("toggle_skills"), .action("toggle_improve"),
             .action("next_needs_me"), .action("toggle_todos"), .action("toggle_prompt_manager"), .action("toggle_dictation"),
+            .action("layout_single", title: "Single"), .action("layout_multi", title: "Multi"),
             .action("toggle_overview", title: "Overview"), .action("toggle_compact_view"), .separator,
             .action("toggle_sidebar"), .action("arrange_by_folder"), .action("arrange_by_type"), .action("arrange_by_recent"), .separator,
             .action("font_bigger"), .action("font_smaller"), .action("font_reset"), .separator,

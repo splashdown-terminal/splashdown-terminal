@@ -10,12 +10,13 @@ import SplashdownDaemonKit
         // 1120 pt, and between 1152 and 1144 pt once the Inbox shows a count.
         let home = URL(fileURLWithPath: "/tmp/bfui-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: home.appendingPathComponent("state"), withIntermediateDirectories: true)
-        // The widths below were measured with these seven buttons; Skills and Improve are left out.
-        try "toolbar-hidden = skills,improve\n".write(to: home.appendingPathComponent("state/config"), atomically: true, encoding: .utf8)
+        // The widths below were measured with these seven buttons; Single, Multi, Skills and Improve are left out.
+        try "toolbar-hidden = single,multi,skills,improve\n".write(to: home.appendingPathComponent("state/config"), atomically: true, encoding: .utf8)
         let app = try await AppDriver.start(home: home)
         defer { app.cleanup() }
         _ = await app.newShell()
-        let order = ["actions", "tokens", "todos", "prompts", "dictate", "overview", "search"]
+        // In the bar's order (2026-12-28); Inbox and Usage are the fourth and fifth.
+        let order = ["overview", "prompts", "dictate", "actions", "tokens", "todos", "search"]
         func places() -> [Double] {
             let ids = (try? app.call(["cmd": "ids"])["ids"] as? [String: [Double]]) ?? [:]
             return order.compactMap { ids["toolbar.\($0)"]?.first }
@@ -25,7 +26,7 @@ import SplashdownDaemonKit
             let x = places()
             guard x.count == order.count, zip(x, x.dropFirst()).allSatisfy({ $1 - $0 >= 30 }) else { return false }
             // Measured: 81 pt from Inbox to Usage with labels (93 with a count), 37.5 without (49.5 with a count).
-            return labels ? x[1] - x[0] > 70 : x[1] - x[0] < 60
+            return labels ? x[4] - x[3] > 70 : x[4] - x[3] < 60
         }
         // Wide, narrow, just under and just over the width where the labels go (the window opens at
         // 1320 pt, wide enough for them), ending at 1136 for the count below.

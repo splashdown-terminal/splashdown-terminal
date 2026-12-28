@@ -48,7 +48,7 @@ import Testing
         #expect(text.contains("toolbar-hidden = inbox,usage\n"))
         #expect(!text.contains("quick-terminal") && !text.contains("actions") && !text.contains("tokens"))
         #expect(ConfigFile.parse(text).settings == s)
-        #expect(ToolbarItem.allCases.map(\.configName) == ["inbox", "usage", "skills", "improve", "todos", "prompts", "dictate", "overview", "search"])
+        #expect(ToolbarItem.allCases.map(\.configName) == ["single", "multi", "overview", "prompts", "dictate", "improve", "inbox", "usage", "skills", "todos", "search"])
         for item in ToolbarItem.allCases {
             #expect(ToolbarItem(configName: item.configName) == item)
             #expect(ToolbarItem(configName: item.rawValue) == item) // `actions`, `tokens`: the names until 2026-11-29

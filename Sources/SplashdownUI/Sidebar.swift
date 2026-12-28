@@ -491,7 +491,8 @@ struct SessionRow: View, Equatable {
         .onTapGesture { model.select(session.id) }
         .simultaneousGesture(TapGesture(count: 2).onEnded { model.renamingSessionID = session.id })
         .onDrag {
-            model.draggingPromptID = nil
+            // Onto another row it reorders the sidebar; in Multi, onto a pane it is placed there.
+            model.beginSessionDrag(session.id)
             return NSItemProvider(object: session.id as NSString)
         }
         .onDrop(of: [UTType.text], isTargeted: $dropTarget) { providers in
@@ -508,6 +509,7 @@ struct SessionRow: View, Equatable {
                 DispatchQueue.main.async {
                     if asPrompt, model.dropPrompt(on: session.id, payload: text, submit: submit) { return }
                     PromptDrag.forget(model)
+                    model.endSessionDrag()
                     // In Recent the order is the sessions' own, so a drag does not rearrange them.
                     if let id = text, model.settings.sidebarArrange != .recent { model.reorder(id, before: session.id) }
                 }
@@ -578,6 +580,7 @@ struct SessionRow: View, Equatable {
         context.layout = (layout.removing(session.id) ?? layout).splitting(focused, with: session.id, axis: axis)
         context.focusedSessionID = session.id
         model.putContext(context)
+        model.showSplits()
         model.focusTerminal()
     }
 

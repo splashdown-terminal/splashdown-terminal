@@ -105,7 +105,7 @@ out. It is the same socket the UI tests use (`Tests/SplashdownUITests/Driver.swi
 | `settings`, `closeSettings`, `sheet`, `search` | `tab` / `name` / `category` | Opens things |
 | `seed` | `aliases`, `env`, `secrets`, `todos`, `prompts` | Fills data for demos |
 | `focusedText`, `hit`, `linkTarget`, `searchResults`, `gpuCheck`, `ptySize` | | Probes for particular tests |
-| `speak`, `promptDrop`, `promptEdit`, `promptMove` | | Stand-ins for what cannot be synthesised (speech, drags) |
+| `speak`, `promptDrop`, `promptEdit`, `promptMove`, `sessionDrop`, `sessionDrag` | | Stand-ins for what cannot be synthesised (speech, drags). `sessionDrop`: `{"session","onto","edge"}` (left, right, top, bottom or center) places a session on a pane as a drop in Multi does |
 | `quit` | | Quits the app |
 
 ## Environment switches

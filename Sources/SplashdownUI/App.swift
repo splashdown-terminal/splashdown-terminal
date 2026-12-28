@@ -683,6 +683,8 @@ final class AutomationServer {
                 let focus = request["focus"] as? String
                 context.focusedSessionID = model.workspace.sessions(in: context.id).first { $0.name == focus }?.id ?? layout.sessionIDs.first
                 model.putContext(context)
+                // Panes arranged here are meant to be seen.
+                if layout.sessionIDs.count > 1 { model.showSplits() }
                 model.focusTerminal()
                 reply(["ok": true])
             } else {
@@ -711,6 +713,25 @@ final class AutomationServer {
                     parent = model.library.children(of: parent).first { $0.name == name }?.id ?? model.addPromptFolder(name: name, parent: parent).id
                 }
                 model.addPrompt(title: item[0], body: item[1], folderID: parent)
+            }
+            reply(["ok": true])
+        case "sessionDrop":
+            // What dropping a session on a pane does in Multi (drags cannot be synthesised):
+            // {"session": name, "onto": name, "edge": left|right|top|bottom|center}.
+            let sessions = model.workspace.sessions(in: model.activeContext?.id ?? "")
+            func named(_ name: Any?) -> SessionSpec? { sessions.first { $0.name == name as? String } }
+            if let session = named(request["session"]), let onto = named(request["onto"]),
+               let edge = PaneEdge(rawValue: request["edge"] as? String ?? "") {
+                reply(["ok": model.placeSession(session.id, at: edge, of: onto.id)])
+            } else {
+                reply(["ok": false])
+            }
+        case "sessionDrag":
+            // Starts or ends the marker a drag of a session sets, to see the drop zones: {"session": name} or {}.
+            if let id = model.workspace.sessions.first(where: { $0.name == request["session"] as? String })?.id {
+                model.draggingSessionID = id
+            } else {
+                model.endSessionDrag()
             }
             reply(["ok": true])
         case "promptDrop":
@@ -1009,6 +1030,9 @@ final class AutomationServer {
             "focused": model.focusedSessionID ?? "",
             "focusedName": model.focusedSession?.name ?? "",
             "panes": ws.activeContext?.layout?.sessionIDs ?? [],
+            "layoutMode": model.layoutMode.rawValue,
+            "layoutTree": ws.activeContext?.layout?.describe { id in ws.session(id)?.name ?? id } ?? "",
+            "draggingSession": model.draggingSessionID.flatMap { ws.session($0)?.name } ?? "",
             "panel": model.panel?.rawValue ?? "",
             "improveStage": model.improveStage.rawValue,
             "improveCards": model.improve.suggestions.map(\.title),

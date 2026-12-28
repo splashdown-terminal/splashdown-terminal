@@ -1,6 +1,7 @@
 import AppKit
 import SplashdownCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 public struct RootView: View {
     @ObservedObject var model: AppModel
@@ -9,7 +10,8 @@ public struct RootView: View {
 
     public var body: some View {
         let covered = model.showOverview || model.showPrompts || model.showSearch || model.sheet != nil || model.dropdown != nil
-        let _ = (TerminalHost.Container.inputBlocked = covered)
+        // While a session is dragged over the panes in Multi, the drop zones drawn on them take it, not the terminals.
+        let _ = (TerminalHost.Container.inputBlocked = covered || model.dropZonesShown)
         ZStack(alignment: .top) {
             HStack(spacing: 0) {
                 if model.sidebarVisible {
@@ -143,8 +145,10 @@ public struct RootView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         default:
             if let context = model.activeContext, let layout = context.layout {
-                if model.zoomed, let focused = model.focusedSessionID {
-                    PaneView(model: model, sessionID: focused, showHeader: true)
+                if model.zoomed || model.layoutMode == .single, let focused = model.focusedSessionID {
+                    // Single: the selected session alone, as when the context has one pane. The panes
+                    // arranged in Multi are left as they are.
+                    PaneView(model: model, sessionID: focused, showHeader: model.layoutMode == .multi)
                 } else {
                     PaneTree(model: model, layout: layout, path: [], single: layout.sessionIDs.count == 1)
                 }
@@ -278,54 +282,57 @@ struct ToolbarView: View {
 }
 
 extension ToolbarView {
+    /// The buttons in the order of `ToolbarItem.allCases`, which is the bar's order; Search sits apart, at the end.
     func toggles(labels: Bool, measuring: Bool = false) -> some View {
-        let shown = model.settings
+        let items = SplashdownCore.ToolbarItem.allCases.filter { $0 != .search && model.settings.shows($0) }
         return HStack(spacing: labels ? 6 : 2) {
-            if shown.shows(.actions) {
-                ToolbarToggle(symbol: "tray.full", label: "Inbox", count: model.snapshot.actions.count,
-                              urgent: model.blockingActionCount > 0, active: model.panel == .actions,
-                              help: "Everything that needs you" + model.keyTip("toggle_inbox"), showLabel: labels) { model.toggle(.actions) }
-                    .autoID(measuring ? "" : "toolbar.actions")
+            ForEach(items, id: \.self) { item in
+                toggle(item, labels: labels)
+                    .autoID(measuring ? "" : "toolbar.\(item.rawValue)")
             }
-            if shown.shows(.tokens) {
-                ToolbarToggle(symbol: "chart.bar.xaxis", label: "Usage", count: 0, urgent: false, active: model.panel == .tokens,
-                              help: "Plan usage and tokens per session" + model.keyTip("toggle_usage"), showLabel: labels) { model.toggle(.tokens) }
-                    .autoID(measuring ? "" : "toolbar.tokens")
-            }
-            if shown.shows(.skills) {
-                ToolbarToggle(symbol: SplashdownCore.ToolbarItem.skills.symbol, label: "Skills", count: 0, urgent: false, active: model.panel == .skills,
-                              help: "Claude Code skills: what each is used for in this session, and turning them on or off" + model.keyTip("toggle_skills"),
-                              showLabel: labels) { model.toggle(.skills) }
-                    .autoID(measuring ? "" : "toolbar.skills")
-            }
-            if shown.shows(.improve) {
-                // Dimmed while there is too little to go on; it still opens, and says how far it has come.
-                ToolbarToggle(symbol: SplashdownCore.ToolbarItem.improve.symbol, label: "Improve", count: model.improve.contextID == model.workspace.activeContextID ? model.improve.suggestions.count : 0, urgent: false, active: model.panel == .improve,
-                              help: "Improve my workflow: \(model.improveStage.tip)" + model.keyTip("toggle_improve"),
-                              showLabel: labels, dimmed: model.improveStage != .ready) { model.toggle(.improve) }
-                    .autoID(measuring ? "" : "toolbar.improve")
-            }
-            if shown.shows(.todos) {
-                ToolbarToggle(symbol: "checklist", label: "Todos", count: model.openTodoCount, urgent: false,
-                              active: model.panel == .todos, help: "Todos" + model.keyTip("toggle_todos"), showLabel: labels) { model.toggle(.todos) }
-                    .autoID(measuring ? "" : "toolbar.todos")
-            }
-            if shown.shows(.prompts) {
-                ToolbarToggle(symbol: "text.quote", label: "Prompt Manager", count: 0, urgent: false,
-                              active: model.showPrompts, help: "Your saved prompts: drag one onto a session" + model.keyTip("toggle_prompt_manager"), showLabel: labels) { model.togglePrompts() }
-                    .autoID(measuring ? "" : "toolbar.prompts")
-            }
-            if shown.shows(.dictate) {
-                ToolbarToggle(symbol: model.dictation == nil ? "mic" : "mic.fill", label: "Dictate", count: 0, urgent: false,
-                              active: model.dictation != nil, help: "Speak instead of typing: into this session, or into the prompt open in the Prompt Manager" + model.keyTip("toggle_dictation"),
-                              showLabel: labels) { model.toggleDictation() }
-                    .autoID(measuring ? "" : "toolbar.dictate")
-            }
-            if shown.shows(.overview) {
-                ToolbarToggle(symbol: "square.grid.2x2", label: "Overview", count: 0, urgent: false,
-                              active: model.showOverview, help: "See every session at once" + model.keyTip("toggle_overview"), showLabel: labels) { model.showOverview.toggle() }
-                    .autoID(measuring ? "" : "toolbar.overview")
-            }
+        }
+    }
+
+    @ViewBuilder func toggle(_ item: SplashdownCore.ToolbarItem, labels: Bool) -> some View {
+        switch item {
+        case .single:
+            ToolbarToggle(symbol: item.symbol, label: "Single", count: 0, urgent: false, active: model.layoutMode == .single,
+                          help: "One session at a time: the one selected in the sidebar" + model.keyTip(item.action), showLabel: labels) { model.setLayoutMode(.single) }
+        case .multi:
+            ToolbarToggle(symbol: item.symbol, label: "Multi", count: 0, urgent: false, active: model.layoutMode == .multi,
+                          help: "Sessions side by side and below each other: drag one from the sidebar, or a pane by its title, onto the side of a pane" + model.keyTip(item.action),
+                          showLabel: labels) { model.setLayoutMode(.multi) }
+        case .actions:
+            ToolbarToggle(symbol: "tray.full", label: "Inbox", count: model.snapshot.actions.count,
+                          urgent: model.blockingActionCount > 0, active: model.panel == .actions,
+                          help: "Everything that needs you" + model.keyTip("toggle_inbox"), showLabel: labels) { model.toggle(.actions) }
+        case .tokens:
+            ToolbarToggle(symbol: "chart.bar.xaxis", label: "Usage", count: 0, urgent: false, active: model.panel == .tokens,
+                          help: "Plan usage and tokens per session" + model.keyTip("toggle_usage"), showLabel: labels) { model.toggle(.tokens) }
+        case .skills:
+            ToolbarToggle(symbol: item.symbol, label: "Skills", count: 0, urgent: false, active: model.panel == .skills,
+                          help: "Claude Code skills: what each is used for in this session, and turning them on or off" + model.keyTip("toggle_skills"),
+                          showLabel: labels) { model.toggle(.skills) }
+        case .improve:
+            // Dimmed while there is too little to go on; it still opens, and says how far it has come.
+            ToolbarToggle(symbol: item.symbol, label: "Improve", count: model.improve.contextID == model.workspace.activeContextID ? model.improve.suggestions.count : 0, urgent: false, active: model.panel == .improve,
+                          help: "Improve my workflow: \(model.improveStage.tip)" + model.keyTip("toggle_improve"),
+                          showLabel: labels, dimmed: model.improveStage != .ready) { model.toggle(.improve) }
+        case .todos:
+            ToolbarToggle(symbol: "checklist", label: "Todos", count: model.openTodoCount, urgent: false,
+                          active: model.panel == .todos, help: "Todos" + model.keyTip("toggle_todos"), showLabel: labels) { model.toggle(.todos) }
+        case .prompts:
+            ToolbarToggle(symbol: "text.quote", label: "Prompt Manager", count: 0, urgent: false,
+                          active: model.showPrompts, help: "Your saved prompts: drag one onto a session" + model.keyTip("toggle_prompt_manager"), showLabel: labels) { model.togglePrompts() }
+        case .dictate:
+            ToolbarToggle(symbol: model.dictation == nil ? "mic" : "mic.fill", label: "Dictate", count: 0, urgent: false,
+                          active: model.dictation != nil, help: "Speak instead of typing: into this session, or into the prompt open in the Prompt Manager" + model.keyTip("toggle_dictation"),
+                          showLabel: labels) { model.toggleDictation() }
+        case .overview:
+            ToolbarToggle(symbol: "square.grid.2x2", label: "Overview", count: 0, urgent: false,
+                          active: model.showOverview, help: "See every session at once" + model.keyTip("toggle_overview"), showLabel: labels) { model.showOverview.toggle() }
+        case .search:
+            EmptyView()
         }
     }
 }
@@ -827,6 +834,11 @@ struct PaneView: View {
                     model.focusPane(sessionID)
                     model.focusTerminal()
                 }
+                // A pane is moved by its title, onto the side of another pane.
+                .onDrag {
+                    model.beginSessionDrag(sessionID)
+                    return NSItemProvider(object: sessionID as NSString)
+                }
             }
             // One per session: a pane that goes on to show another session starts over, so the reading of
             // the first conversation stops and the second begins.
@@ -840,7 +852,108 @@ struct PaneView: View {
                 DictationBar(model: model, state: state)
             }
         }
+        .overlay {
+            if model.dropZonesShown { PaneDropZone(model: model, sessionID: sessionID) }
+        }
         .onAppear { if focused { model.focusTerminal() } }
+    }
+}
+
+/// Drawn over a pane in Multi while a session is dragged: where on the pane it is held says where it
+/// goes (beside the pane on that side, or in its place from the middle), and that part lights up.
+struct PaneDropZone: View {
+    @ObservedObject var model: AppModel
+    var sessionID: ID
+    @State private var edge: PaneEdge?
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                // Clear but there, so the whole pane takes the drop.
+                Color.black.opacity(0.001)
+                if let edge {
+                    highlight(edge, in: geo.size)
+                }
+            }
+            .onDrop(of: [UTType.text], delegate: SessionDropDelegate(model: model, target: sessionID, size: geo.size, edge: $edge))
+        }
+        .accessibilityHidden(true)
+    }
+
+    func highlight(_ edge: PaneEdge, in size: CGSize) -> some View {
+        let half = CGSize(width: edge == .left || edge == .right ? size.width / 2 : size.width,
+                          height: edge == .top || edge == .bottom ? size.height / 2 : size.height)
+        let alignment: Alignment = switch edge {
+        case .left: .leading
+        case .right: .trailing
+        case .top: .top
+        case .bottom: .bottom
+        case .center: .center
+        }
+        return ZStack {
+            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Tok.accent.opacity(0.16))
+            RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Tok.accent, lineWidth: 2)
+            Pill(text: PaneDropZone.label(edge, swapping: model.draggingSessionID.map { model.activeContext?.layout?.contains($0) == true } ?? false),
+                 color: Tok.accent, filled: true)
+        }
+        .padding(4)
+        .frame(width: half.width, height: half.height)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+        .allowsHitTesting(false)
+        .animation(.easeOut(duration: 0.1), value: edge)
+    }
+
+    static func label(_ edge: PaneEdge, swapping: Bool) -> String {
+        switch edge {
+        case .left: return "Left"
+        case .right: return "Right"
+        case .top: return "Above"
+        case .bottom: return "Below"
+        case .center: return swapping ? "Swap" : "Show here"
+        }
+    }
+}
+
+struct SessionDropDelegate: DropDelegate {
+    let model: AppModel
+    let target: ID
+    let size: CGSize
+    @Binding var edge: PaneEdge?
+
+    func zone(_ info: DropInfo) -> PaneEdge {
+        PaneEdge.at(x: info.location.x, y: info.location.y, width: size.width, height: size.height)
+    }
+
+    /// Only a session, and not onto its own pane. Other text dragged in is left to what is underneath.
+    func validateDrop(info: DropInfo) -> Bool {
+        guard let dragged = model.draggingSessionID else { return false }
+        return dragged != target && info.hasItemsConforming(to: [UTType.text])
+    }
+
+    func dropEntered(info: DropInfo) { edge = zone(info) }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        let now = zone(info)
+        if edge != now { edge = now }
+        return DropProposal(operation: .move)
+    }
+
+    func dropExited(info: DropInfo) { edge = nil }
+
+    func performDrop(info: DropInfo) -> Bool {
+        let chosen = zone(info)
+        edge = nil
+        guard let dragged = model.draggingSessionID, let provider = info.itemProviders(for: [UTType.text]).first else { return false }
+        let model = model, target = target
+        _ = provider.loadObject(ofClass: NSString.self) { value, _ in
+            let text = value as? String
+            DispatchQueue.main.async {
+                // What the drop carries must be the session the drag began with, not text from elsewhere.
+                if text == dragged { model.placeSession(dragged, at: chosen, of: target) }
+                model.endSessionDrag()
+            }
+        }
+        return true
     }
 }
 
