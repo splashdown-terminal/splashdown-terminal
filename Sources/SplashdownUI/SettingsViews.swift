@@ -454,14 +454,15 @@ struct TooltipSettings: View {
                         .autoID("setting.tooltips")
                 }
                 Divider().overlay(Tok.stroke)
-                SettingRow(title: "Delay", detail: "How long the pointer rests before a tooltip shows: 0.1 s, 0.5 s or 1.5 s (the Mac's own).") {
-                    Picker("", selection: bind(\.tooltipDelay)) {
-                        ForEach(TooltipDelay.allCases, id: \.self) { Text($0.title).tag($0) }
+                VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Delay").font(.system(size: 13)).foregroundStyle(Tok.text)
+                        Text("How long the pointer rests before a tooltip shows.").font(.system(size: 11.5)).foregroundStyle(Tok.text3)
                     }
-                    .pickerStyle(.segmented).labelsHidden().frame(width: 200)
-                    .disabled(!on)
-                    .autoID("setting.tooltipDelay")
+                    TooltipDelayChoices(selection: bind(\.tooltipDelay))
+                        .disabled(!on).opacity(on ? 1 : 0.5)
                 }
+                .padding(.vertical, 6)
                 Divider().overlay(Tok.stroke)
                 SettingRow(title: "Detailed tooltips", detail: "Also explain: what a mark means, why a GitHub run failed, what a click does. Off: a few words.") {
                     Toggle("", isOn: bind(\.tooltipDetail)).labelsHidden().toggleStyle(.switch)
@@ -474,6 +475,39 @@ struct TooltipSettings: View {
                         .disabled(!on)
                         .autoID("setting.tooltipShortcuts")
                 }
+            }
+        }
+    }
+}
+
+/// The four delays side by side, each with what it really waits underneath.
+struct TooltipDelayChoices: View {
+    @Binding var selection: TooltipDelay
+
+    static func caption(_ delay: TooltipDelay) -> String {
+        let ms = delay.milliseconds ?? TooltipDelayControl.systemMilliseconds
+        return "\(ms) ms" + (delay == AppSettings().tooltipDelay ? " · default" : "")
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(TooltipDelay.allCases, id: \.self) { delay in
+                let chosen = selection == delay
+                Button { selection = delay } label: {
+                    VStack(spacing: 2) {
+                        Text(delay.title).font(.system(size: 12, weight: chosen ? .semibold : .regular)).foregroundStyle(Tok.text)
+                        Text(TooltipDelayChoices.caption(delay)).font(.system(size: 10.5).monospacedDigit()).foregroundStyle(Tok.text3)
+                    }
+                    .frame(maxWidth: .infinity).frame(height: 40)
+                    .background(chosen ? Tok.selected : Tok.bg2)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(chosen ? Tok.accent.opacity(0.7) : Tok.stroke))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(delay.title), \(TooltipDelayChoices.caption(delay))")
+                .accessibilityAddTraits(chosen ? .isSelected : [])
+                .autoID("setting.tooltipDelay.\(delay.rawValue)")
             }
         }
     }

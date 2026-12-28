@@ -176,19 +176,24 @@ private func run(_ id: Int, _ workflow: String = "Release", status: String = "co
 @Suite struct TooltipSettingsTests {
     @Test func tooltipSettingsRoundTripThroughTheFile() {
         let plain = Settings()
-        #expect(plain.tooltips && plain.tooltipDetail && plain.tooltipShortcuts && plain.tooltipDelay == .normal)
+        #expect(plain.tooltips && plain.tooltipDetail && plain.tooltipShortcuts && plain.tooltipDelay == .veryShort)
         var s = Settings()
         s.tooltips = false
         s.tooltipDetail = false
         s.tooltipShortcuts = false
-        s.tooltipDelay = .long
+        s.tooltipDelay = .system
         let text = ConfigFile.serialize(s)
-        #expect(text.contains("tooltips = false") && text.contains("tooltip-delay = long"))
+        #expect(text.contains("tooltips = false") && text.contains("tooltip-delay = macos"))
         let (back, diags) = ConfigFile.parse(text)
         #expect(diags.isEmpty)
         #expect(back == s)
         #expect(ConfigFile.parse("tooltip-delay = soon").diagnostics.count == 1)
-        #expect(TooltipDelay.short.milliseconds == 100 && TooltipDelay.normal.milliseconds == 500 && TooltipDelay.long.milliseconds == 1500)
+        #expect(TooltipDelay.allCases.map(\.milliseconds) == [0, 100, 500, nil])
+        #expect(ConfigFile.parse("tooltip-delay = very-short").settings.tooltipDelay == .veryShort)
+        // The names of the first version still read.
+        #expect(ConfigFile.parse("tooltip-delay = short").settings.tooltipDelay == .veryShort)
+        #expect(ConfigFile.parse("tooltip-delay = normal").settings.tooltipDelay == .medium)
+        #expect(ConfigFile.parse("tooltip-delay = long").settings.tooltipDelay == .system)
     }
 
     @Test func repositoriesExplainTheirState() {

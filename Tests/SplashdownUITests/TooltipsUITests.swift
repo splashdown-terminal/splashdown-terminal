@@ -47,10 +47,22 @@ private func tip(_ app: AppDriver, _ id: String) -> String {
         // The delay is what AppKit itself will wait, asked of it, and a change takes while the app
         // runs (setting AppKit's default after launch did nothing: it read it once, at 1.5 s).
         func delay() -> Int? { (app.state["tooltips"] as? [String: Any])?["delay"] as? Int }
-        #expect(await app.wait("normal delay") { delay() == 500 })
-        try (config() + "tooltip-delay = short\n").write(to: app.stateDir.appendingPathComponent("config"), atomically: true, encoding: .utf8)
-        #expect(await app.wait("short delay") { delay() == 100 })
-        try (config() + "tooltip-delay = long\n").write(to: app.stateDir.appendingPathComponent("config"), atomically: true, encoding: .utf8)
-        #expect(await app.wait("long delay") { delay() == 1500 })
+        #expect(await app.wait("very short by default") { delay() == 100 })
+        try (config() + "tooltip-delay = immediate\n").write(to: app.stateDir.appendingPathComponent("config"), atomically: true, encoding: .utf8)
+        #expect(await app.wait("immediate") { delay() == 0 })
+        try (config() + "tooltip-delay = medium\n").write(to: app.stateDir.appendingPathComponent("config"), atomically: true, encoding: .utf8)
+        #expect(await app.wait("medium") { delay() == 500 })
+        // The Mac's own: what AppKit used before Splashdown changed it, 1.5 s without a `defaults write`.
+        let system = (app.state["tooltips"] as? [String: Any])?["systemDelay"] as? Int
+        #expect(system == 1500)
+        try (config() + "tooltip-delay = macos\n").write(to: app.stateDir.appendingPathComponent("config"), atomically: true, encoding: .utf8)
+        #expect(await app.wait("macOS setting") { delay() == system })
+
+        // In Settings each choice is a button with its delay written under it.
+        app.useWindow("settings")
+        await app.click("setting.tooltips") { config().hasSuffix("tooltips = true\n") || config().contains("tooltips = true") }
+        await app.click("setting.tooltipDelay.immediate") { delay() == 0 }
+        let labels = nodes(app, window: "settings").compactMap { $0["label"] as? String }
+        #expect(labels.contains("Very short, 100 ms · default") && labels.contains("macOS setting, 1500 ms"), "\(labels)")
     }
 }

@@ -69,22 +69,38 @@ public enum SessionRowStyle: String, Codable, CaseIterable, Sendable {
 
 /// How long the pointer rests on something before its tooltip shows.
 public enum TooltipDelay: String, CaseIterable, Sendable {
-    case short, normal, long
+    case immediate
+    case veryShort = "very-short"
+    case medium
+    /// Whatever the Mac is set to: 1.5 s unless `defaults write` says otherwise.
+    case system = "macos"
 
-    public var title: String {
-        switch self {
-        case .short: return "Short"
-        case .normal: return "Normal"
-        case .long: return "Long"
+    /// Also the names of the first version (short, normal, long), which were 100, 500 and 1500 ms.
+    public init?(setting: String) {
+        switch setting {
+        case "short": self = .veryShort
+        case "normal": self = .medium
+        case "long": self = .system
+        default: self.init(rawValue: setting)
         }
     }
 
-    /// In milliseconds. The Mac's own is 1.5 s, which felt slow: Long is that.
-    public var milliseconds: Int {
+    public var title: String {
         switch self {
-        case .short: return 100
-        case .normal: return 500
-        case .long: return 1500
+        case .immediate: return "Immediate"
+        case .veryShort: return "Very short"
+        case .medium: return "Medium"
+        case .system: return "macOS setting"
+        }
+    }
+
+    /// In milliseconds; nil for the Mac's own, which only the app can ask AppKit for.
+    public var milliseconds: Int? {
+        switch self {
+        case .immediate: return 0
+        case .veryShort: return 100
+        case .medium: return 500
+        case .system: return nil
         }
     }
 }
@@ -151,7 +167,7 @@ public struct Settings: Equatable, Sendable {
     /// Tooltips when the pointer rests on a button, a label or a mark. Off: none anywhere.
     public var tooltips: Bool = true
     /// How long the pointer rests before a tooltip shows.
-    public var tooltipDelay: TooltipDelay = .normal
+    public var tooltipDelay: TooltipDelay = .veryShort
     /// Tooltips also explain (what a mark means, why a run failed, what a click does); off: a few words.
     public var tooltipDetail: Bool = true
     /// Tooltips end with the button's keyboard shortcut, such as (⌘T).
@@ -324,7 +340,7 @@ public enum ConfigFile {
             case "tooltips":
                 if let v = bool(value) { s.tooltips = v } else { bad(line, key, value) }
             case "tooltip-delay":
-                if let v = TooltipDelay(rawValue: value) { s.tooltipDelay = v } else { bad(line, key, value) }
+                if let v = TooltipDelay(setting: value) { s.tooltipDelay = v } else { bad(line, key, value) }
             case "tooltip-detail":
                 if let v = bool(value) { s.tooltipDetail = v } else { bad(line, key, value) }
             case "tooltip-shortcuts":

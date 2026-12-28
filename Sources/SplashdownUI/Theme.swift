@@ -337,7 +337,7 @@ final class TooltipPrefs: ObservableObject {
     func apply(_ settings: AppSettings) {
         if enabled != settings.tooltips { enabled = settings.tooltips }
         if detailed != settings.tooltipDetail { detailed = settings.tooltipDetail }
-        TooltipDelayControl.set(seconds: Double(settings.tooltipDelay.milliseconds) / 1000)
+        TooltipDelayControl.set(settings.tooltipDelay)
     }
 }
 
@@ -353,13 +353,22 @@ enum TooltipDelayControl {
         return type.perform(NSSelectorFromString("sharedToolTipManager"))?.takeUnretainedValue() as? NSObject
     }()
 
-    static func set(seconds: Double) {
+    /// The Mac's own delay in seconds, as AppKit worked it out before Splashdown changed anything.
+    private(set) static var systemSeconds: Double?
+
+    /// The Mac's own delay in milliseconds, for Settings to show.
+    static var systemMilliseconds: Int { Int(((systemSeconds ?? current ?? 1.5) * 1000).rounded()) }
+
+    static func set(_ choice: TooltipDelay) {
+        // What the Mac uses is asked once, before anything here changes it.
+        if systemSeconds == nil { systemSeconds = current }
+        let seconds = choice.milliseconds.map { Double($0) / 1000 } ?? systemSeconds ?? 1.5
         // In the registration domain, which lives in memory only: nothing is written to the
         // preferences file, which the installed app and a dev copy may share.
         let defaults = UserDefaults.standard, key = "NSInitialToolTipDelay"
         var registered = defaults.volatileDomain(forName: UserDefaults.registrationDomain)
-        if registered[key] as? Int != Int(seconds * 1000) {
-            registered[key] = Int(seconds * 1000)
+        if registered[key] as? Int != choice.milliseconds {
+            if let ms = choice.milliseconds { registered[key] = ms } else { registered.removeValue(forKey: key) }
             defaults.setVolatileDomain(registered, forName: UserDefaults.registrationDomain)
         }
         let selector = NSSelectorFromString("setInitialToolTipDelay:")

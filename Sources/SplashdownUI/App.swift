@@ -1107,7 +1107,8 @@ final class AutomationServer {
             "repoActionsLast": Dictionary(model.repos.compactMap { repo in model.repoActions[repo.root].map { (repo.name, $0.lastTitle ?? "") } },
                                       uniquingKeysWith: { first, _ in first }),
             "tooltips": ["on": TooltipPrefs.shared.enabled, "detailed": TooltipPrefs.shared.detailed,
-                         "delay": TooltipDelayControl.current.map { Int(($0 * 1000).rounded()) } ?? -1] as [String: Any],
+                         "delay": TooltipDelayControl.current.map { Int(($0 * 1000).rounded()) } ?? -1,
+                         "systemDelay": TooltipDelayControl.systemMilliseconds] as [String: Any],
             // What each sidebar row last drew: its name, "*" when drawn as selected, and its ⌘ number.
             "sidebarDrawn": ws.activeContext.map { model.orderedSessions(in: $0.id).map { session -> String in
                 let drawn = AutomationRegistry.shared.drawn[session.id] ?? [:]
