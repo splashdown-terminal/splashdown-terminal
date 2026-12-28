@@ -67,7 +67,6 @@ public enum SessionRowStyle: String, Codable, CaseIterable, Sendable {
     }
 }
 
-/// User settings. Stored in `config` using Ghostty's `key = value` syntax.
 /// How long the pointer rests on something before its tooltip shows.
 public enum TooltipDelay: String, CaseIterable, Sendable {
     case short, normal, long
@@ -90,6 +89,7 @@ public enum TooltipDelay: String, CaseIterable, Sendable {
     }
 }
 
+/// User settings. Stored in `config` using Ghostty's `key = value` syntax.
 public struct Settings: Equatable, Sendable {
     public var fontFamily: String = ""
     public var fontSize: Double = 13

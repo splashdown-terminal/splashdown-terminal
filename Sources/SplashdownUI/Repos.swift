@@ -101,9 +101,11 @@ extension AppModel {
         let branches = Dictionary(repos.map { ($0.root, $0.branch) }, uniquingKeysWith: { first, _ in first })
         actionsCheckRunning = true
         let known = actionFailures
+        let askedRecently = Set(actionFailureAsked.filter { now.timeIntervalSince($0.value) < 600 }.keys)
         DispatchQueue.global(qos: .utility).async { [weak self] in
             var found: [String: ActionsStatus?] = [:]
-            var reasons: [Int: RunFailure] = [:]
+            var reasons: [String: RunFailure] = [:]
+            var asked: [String] = []
             for root in due {
                 guard let slug = Actions.slug(of: root), let runs = Actions.runs(slug: slug) else {
                     found[root] = .some(nil)
@@ -112,8 +114,14 @@ extension AppModel {
                 var status = ActionsStatus(runs: runs, branch: branches[root] ?? nil)
                 // Why the last run did not pass: its jobs are asked about once, then remembered.
                 if status.lastNeedsReason, let last = status.last {
-                    if let reason = known[last.databaseId] ?? reasons[last.databaseId] ?? Actions.failure(slug: slug, run: last) {
-                        reasons[last.databaseId] = reason
+                    let key = last.attemptKey
+                    var reason = known[key] ?? reasons[key]
+                    if reason == nil, !askedRecently.contains(key), !asked.contains(key) {
+                        asked.append(key)
+                        reason = Actions.failure(slug: slug, run: last)
+                    }
+                    if let reason {
+                        reasons[key] = reason
                         status.lastFailure = reason
                     }
                 }
@@ -122,7 +130,8 @@ extension AppModel {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.actionsCheckRunning = false
-                for (id, reason) in reasons { self.actionFailures[id] = reason }
+                for key in asked { self.actionFailureAsked[key] = Date() }
+                for (key, reason) in reasons { self.actionFailures[key] = reason }
                 let current = Set(self.repos.map(\.root))
                 for (root, status) in found where current.contains(root) && self.repoActions[root] != status {
                     self.repoActions[root] = status
@@ -506,7 +515,10 @@ struct SessionFootline: View {
                 ElapsedClock(runtime: runtime,
                              color: NSColor(runtime?.agentState == .working ? Tok.violet : (runtime?.agentState == .waiting ? Tok.warn : Tok.text3)))
                     .fixedSize()
-                    .tip(SessionTips.elapsed(runtime).0, more: SessionTips.elapsed(runtime).1)
+                    // The clock is an AppKit view that takes no mouse events, so the tooltip sits on a
+                    // SwiftUI layer over it. That layer has no gesture: clicks still reach the row.
+                    .overlay(Color.clear.contentShape(Rectangle())
+                        .tip(SessionTips.elapsed(runtime).0, more: SessionTips.elapsed(runtime).1))
             }
         }
         .foregroundStyle(Tok.text3)
@@ -897,7 +909,7 @@ struct ActionsLine: View {
         VStack(alignment: .leading, spacing: 0) {
             if let current = status.currentTitle {
                 row(link: status.link, id: "actions.\(repo).now",
-                    tip: current, more: status.currentDetail() + "\nClick to open it on GitHub") { date in
+                    tip: current, more: status.currentDetail() + (status.link == nil ? "" : "\nClick to open it on GitHub")) { date in
                     ProgressView().controlSize(.mini).scaleEffect(0.75).frame(width: 14)
                     Text(current).font(.system(size: 10.5, weight: .medium)).foregroundStyle(Tok.violet)
                         .lineLimit(1).truncationMode(.tail).layoutPriority(1)

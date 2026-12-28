@@ -182,8 +182,10 @@ public final class AppModel: ObservableObject {
     @Published public var repoActions: [String: ActionsStatus] = [:]
     var actionsCheckRunning = false
     var actionsCheckedAt: [String: Date] = [:]
-    /// Why finished runs failed, by run id. A finished run does not change, so each is asked about once.
-    var actionFailures: [Int: RunFailure] = [:]
+    /// Why finished runs failed, by run and attempt. A finished attempt does not change, so each is
+    /// asked about once; one gh could not answer is asked again after ten minutes, not at every check.
+    var actionFailures: [String: RunFailure] = [:]
+    var actionFailureAsked: [String: Date] = [:]
     var repoScanRunning = false
     var repoFetchWanted = false
     var repoFetchedAt: [String: Date] = [:]

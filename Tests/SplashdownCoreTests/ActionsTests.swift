@@ -211,3 +211,43 @@ private func run(_ id: Int, _ workflow: String = "Release", status: String = "co
         #expect(repo.branchExplanation == "Not on the remote yet: Commit & Push creates it there. 3 commits not in main yet: Merge to main brings them in.")
     }
 }
+
+@Suite struct RunFailureReviewTests {
+    func job(_ id: Int, _ name: String, _ conclusion: String, steps: [(String, String?)] = [("Set up job", "success")]) -> ActionJob {
+        ActionJob(id: id, name: name, conclusion: conclusion, steps: steps.map { ActionJob.Step(name: $0.0, conclusion: $0.1) })
+    }
+
+    @Test func inAFailFastMatrixTheJobThatFailedIsBlamedNotItsCancelledSiblings() {
+        let jobs = [job(1, "test (macos-14)", "cancelled", steps: [("Run tests", "cancelled")]),
+                    job(2, "test (macos-15)", "failure", steps: [("Set up job", "success"), ("Run tests", "failure")])]
+        #expect(ActionJob.culprit(in: jobs)?.databaseId == 2)
+        let reason = RunFailure.classify(run: run(30, conclusion: "failure", finishedAgo: 60), jobs: jobs)
+        #expect(reason.kind == .tests && reason.job == "test (macos-15)")
+    }
+
+    @Test func stepsAreMatchedByWholeWords() {
+        #expect(RunFailure.kind(ofStep: "Inspect bundle") == .step)
+        #expect(RunFailure.kind(ofStep: "Deploy design system") == .step)
+        #expect(RunFailure.kind(ofStep: "Build and test") == .step)
+        #expect(RunFailure.kind(ofStep: "Run unit-tests") == .tests)
+        #expect(RunFailure.kind(ofStep: "Codesign app") == .signing)
+    }
+
+    @Test func aTestAboutBillingIsNoBillingProblem() {
+        let jobs = [job(3, "test", "failure", steps: [("Run tests", "failure")])]
+        let reason = RunFailure.classify(run: run(31, conclusion: "failure", finishedAgo: 60), jobs: jobs,
+                                         annotations: ["BillingTests.swift:12: XCTAssertEqual failed"])
+        #expect(reason.kind == .tests)
+    }
+
+    @Test func aRerunIsRememberedApartAndACancelledRunSaysItOnce() {
+        #expect(ActionRun(id: 5, workflow: "R", status: "completed", created: now, attempt: 2).attemptKey == "5.2")
+        #expect(ActionRun(id: 5, workflow: "R", status: "completed", created: now).attemptKey == "5.1")
+        var cancelled = ActionsStatus(runs: [run(32, conclusion: "cancelled", finishedAgo: 60)], branch: "main")
+        cancelled.lastFailure = RunFailure(kind: .cancelled, job: "test", step: "Run tests")
+        #expect(cancelled.lastTitle == "Release cancelled")
+        var approval = ActionsStatus(runs: [run(33, conclusion: "action_required", finishedAgo: 60)], branch: "main")
+        approval.lastFailure = RunFailure(kind: .approval)
+        #expect(approval.lastTitle == "Release needs approval")
+    }
+}

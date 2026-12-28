@@ -14,9 +14,11 @@ public struct ActionRun: Codable, Equatable, Sendable {
     public var startedAt: Date?
     public var updatedAt: Date
     public var url: String
+    /// 1 for a run's first go; a re-run keeps the run's id and counts up.
+    public var attempt: Int?
 
     public init(id: Int, workflow: String, title: String = "", branch: String = "main", status: String,
-                conclusion: String = "", created: Date, started: Date? = nil, updated: Date? = nil, url: String = "") {
+                conclusion: String = "", created: Date, started: Date? = nil, updated: Date? = nil, url: String = "", attempt: Int? = nil) {
         databaseId = id
         workflowName = workflow
         displayTitle = title
@@ -27,14 +29,18 @@ public struct ActionRun: Codable, Equatable, Sendable {
         startedAt = started
         updatedAt = updated ?? created
         self.url = url
+        self.attempt = attempt
     }
+
+    /// One go of a run: what a reason why it failed is remembered under.
+    public var attemptKey: String { "\(databaseId).\(attempt ?? 1)" }
 
     public var active: Bool { status != "completed" }
     /// Started on a runner, as opposed to waiting for one.
     public var running: Bool { status == "in_progress" }
     public var since: Date { startedAt ?? createdAt }
 
-    public static let fields = "databaseId,workflowName,displayTitle,headBranch,status,conclusion,createdAt,startedAt,updatedAt,url"
+    public static let fields = "databaseId,workflowName,displayTitle,headBranch,status,conclusion,createdAt,startedAt,updatedAt,url,attempt"
 
     public static func decode(_ json: String) -> [ActionRun]? {
         let decoder = JSONDecoder()
@@ -78,6 +84,13 @@ public struct ActionJob: Codable, Equatable, Sendable {
 
     /// No step ever ran: no runner took the job, or it was stopped before one did.
     public var neverStarted: Bool { steps.allSatisfy { $0.conclusion == nil || $0.conclusion == "" || $0.conclusion == "skipped" } }
+
+    /// The job a failed run is blamed on: the first that failed by itself, else the first cancelled
+    /// (in a fail-fast matrix the others are cancelled and may be listed before it).
+    public static func culprit(in jobs: [ActionJob]) -> ActionJob? {
+        let failed = jobs.filter { ["failure", "timed_out", "cancelled", "startup_failure"].contains($0.conclusion ?? "") }
+        return failed.first { $0.conclusion != "cancelled" } ?? failed.first
+    }
 
     static func decode(_ json: String) -> [ActionJob]? {
         struct Wrapper: Decodable { var jobs: [ActionJob] }
@@ -150,14 +163,15 @@ public struct RunFailure: Equatable, Sendable {
     public static func classify(run: ActionRun, jobs: [ActionJob], annotations: [String] = []) -> RunFailure {
         let note = annotations.first { !$0.isEmpty }.map(Self.firstSentence)
         let lowered = annotations.joined(separator: " ").lowercased()
-        if lowered.contains("billing") || lowered.contains("spending limit") { return RunFailure(kind: .billing, message: note) }
+        if lowered.contains("billing issue") || lowered.contains("spending limit") || lowered.contains("payment") && lowered.contains("not started") {
+            return RunFailure(kind: .billing, message: note)
+        }
         switch run.conclusion {
         case "startup_failure": return RunFailure(kind: .invalidWorkflow, message: note)
         case "action_required": return RunFailure(kind: .approval, message: note)
         default: break
         }
-        let failed = jobs.filter { ["failure", "timed_out", "cancelled", "startup_failure"].contains($0.conclusion ?? "") }
-        let job = failed.first { $0.conclusion != "cancelled" } ?? failed.first
+        let job = ActionJob.culprit(in: jobs)
         // A job that never ran a step: no runner took it. GitHub's note says so ("not acquired by
         // Runner", "No runner matching"); without one, a failed job that never started means the same.
         if let job, job.neverStarted, job.conclusion != "cancelled" || lowered.contains("runner") {
@@ -179,12 +193,18 @@ public struct RunFailure: Equatable, Sendable {
         return RunFailure(kind: kind == .step && step == nil ? .unknown : kind, job: job.name, step: step?.name, message: note)
     }
 
+    /// By whole words, so "Inspect" is no spec and "Deploy design" no signing. A step that both
+    /// builds and tests ("Build and test") is named as it is: which half failed is not known.
     static func kind(ofStep name: String) -> Kind {
-        let n = name.lowercased()
-        if n.contains("test") || n.contains("spec") { return .tests }
-        if n.contains("lint") || n.contains("format") || n.contains("swiftlint") || n.contains("clippy") { return .lint }
-        if n.contains("sign") || n.contains("notar") { return .signing }
-        if n.contains("build") || n.contains("compile") || n.contains("archive") { return .build }
+        let words = Set(name.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init))
+        func any(_ list: [String]) -> Bool { !words.isDisjoint(with: list) }
+        let tests = any(["test", "tests", "testing", "xctest", "spec", "specs", "pytest", "jest"])
+        let build = any(["build", "builds", "compile", "archive"])
+        if tests && build { return .step }
+        if tests { return .tests }
+        if any(["lint", "swiftlint", "eslint", "format", "fmt", "clippy", "swiftformat"]) { return .lint }
+        if any(["sign", "signing", "codesign", "notarize", "notarise", "notarization", "notary"]) { return .signing }
+        if build { return .build }
         return .step
     }
 
@@ -261,8 +281,10 @@ public struct ActionsStatus: Equatable, Sendable {
         guard let last, let outcome else { return nil }
         let head = "\(last.workflowName) \(outcome.rawValue)"
         guard outcome != .passed, let lastFailure else { return head }
+        // It waits for someone rather than failed.
+        if lastFailure.kind == .approval { return "\(last.workflowName) needs approval" }
         // "Release cancelled · cancelled" says nothing twice.
-        return lastFailure.kind == .cancelled && outcome == .cancelled && lastFailure.step == nil ? head : head + " · " + lastFailure.short
+        return lastFailure.kind == .cancelled && outcome == .cancelled ? head : head + " · " + lastFailure.short
     }
 
     /// The last run did not pass, so its jobs are worth asking about.
@@ -356,12 +378,15 @@ public enum Actions {
         guard let text = gh(["run", "view", "\(run.databaseId)", "-R", slug, "--json", "jobs"], timeout: timeout, environment: environment),
               let jobs = ActionJob.decode(text) else { return nil }
         var notes: [String] = []
-        let failed = jobs.first { ["failure", "timed_out", "cancelled", "startup_failure"].contains($0.conclusion ?? "") }
-        if let failed {
-            struct Note: Decodable { var message: String? }
+        if let failed = ActionJob.culprit(in: jobs) {
+            // Only failures: warnings ("Node.js 20 actions are deprecated") say nothing about why.
+            struct Note: Decodable {
+                var message: String?
+                var annotation_level: String?
+            }
             if let text = gh(["api", "repos/\(slug)/check-runs/\(failed.databaseId)/annotations"], timeout: timeout, environment: environment),
                let list = try? JSONDecoder().decode([Note].self, from: Data(text.utf8)) {
-                notes = list.compactMap(\.message)
+                notes = list.filter { ($0.annotation_level ?? "failure") == "failure" }.compactMap(\.message)
             }
         }
         return RunFailure.classify(run: run, jobs: jobs, annotations: notes)

@@ -633,7 +633,8 @@ enum SessionTips {
     /// On the activity mark: what runs and what it is doing.
     static func status(_ session: SessionSpec, _ rt: SessionRuntime?, agent: String?) -> String {
         let what = agent ?? session.kind.singular
-        return "\(what): \(StatusDot.describe(rt, spec: session).lowercased())"
+        let state = StatusDot.describe(rt, spec: session)
+        return "\(what): " + state.prefix(1).lowercased() + state.dropFirst()
     }
 
     /// On the name.
@@ -650,7 +651,7 @@ enum SessionTips {
         switch rt.runState {
         case .starting: return "Starting…"
         case .stopped: return "Stopped"
-        case .exited: return "Ended with exit code \(rt.exitCode ?? 0)"
+        case .exited: return rt.exitCode.map { "Ended with exit code \($0)" } ?? "Ended"
         case .running: break
         }
         if rt.agentState == .waiting { return "Needs you" + (rt.agentMessage.isEmpty ? "" : ": \(rt.agentMessage)") }
