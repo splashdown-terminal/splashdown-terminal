@@ -231,6 +231,7 @@ private func run(_ id: Int, _ workflow: String = "Release", status: String = "co
         #expect(RunFailure.kind(ofStep: "Build and test") == .step)
         #expect(RunFailure.kind(ofStep: "Run unit-tests") == .tests)
         #expect(RunFailure.kind(ofStep: "Codesign app") == .signing)
+        #expect(RunFailure.kind(ofStep: "xcodebuild") == .build)
     }
 
     @Test func aTestAboutBillingIsNoBillingProblem() {

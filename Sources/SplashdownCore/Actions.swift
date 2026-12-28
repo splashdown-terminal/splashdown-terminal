@@ -199,7 +199,7 @@ public struct RunFailure: Equatable, Sendable {
         let words = Set(name.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init))
         func any(_ list: [String]) -> Bool { !words.isDisjoint(with: list) }
         let tests = any(["test", "tests", "testing", "xctest", "spec", "specs", "pytest", "jest"])
-        let build = any(["build", "builds", "compile", "archive"])
+        let build = any(["build", "builds", "xcodebuild", "compile", "archive"])
         if tests && build { return .step }
         if tests { return .tests }
         if any(["lint", "swiftlint", "eslint", "format", "fmt", "clippy", "swiftformat"]) { return .lint }
