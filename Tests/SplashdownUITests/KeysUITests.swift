@@ -280,6 +280,9 @@ import Testing
         let before = app.sessions.count
         app.key("t", "ctrl", "shift")
         await app.wait("the imported binding works") { app.sessions.count == before + 1 }
+        // The keyboard follows a moment after the session is there; what is typed before goes to the shell it left.
+        await app.wait("keyboard in the new shell") { app.string("focusedName") == "Shell 2" && app.string("keyboardSession") == "Shell 2" }
+        await app.waitPrompt("Shell 2")
         app.command("echo themed-$((3*3))")
         #expect(await app.waitScreen("themed-9"))
     }
