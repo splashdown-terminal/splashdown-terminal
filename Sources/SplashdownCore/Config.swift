@@ -79,12 +79,12 @@ public enum TooltipDelay: String, CaseIterable, Sendable {
         }
     }
 
-    /// For AppKit's `NSInitialToolTipDelay`, in milliseconds; nil leaves the Mac's own.
-    public var milliseconds: Int? {
+    /// In milliseconds. The Mac's own is 1.5 s, which felt slow: Long is that.
+    public var milliseconds: Int {
         switch self {
-        case .short: return 250
-        case .normal: return nil
-        case .long: return 2500
+        case .short: return 100
+        case .normal: return 500
+        case .long: return 1500
         }
     }
 }

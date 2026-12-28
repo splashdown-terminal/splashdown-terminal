@@ -188,7 +188,7 @@ private func run(_ id: Int, _ workflow: String = "Release", status: String = "co
         #expect(diags.isEmpty)
         #expect(back == s)
         #expect(ConfigFile.parse("tooltip-delay = soon").diagnostics.count == 1)
-        #expect(TooltipDelay.short.milliseconds == 250 && TooltipDelay.normal.milliseconds == nil)
+        #expect(TooltipDelay.short.milliseconds == 100 && TooltipDelay.normal.milliseconds == 500 && TooltipDelay.long.milliseconds == 1500)
     }
 
     @Test func repositoriesExplainTheirState() {

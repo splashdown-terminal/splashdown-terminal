@@ -337,16 +337,46 @@ final class TooltipPrefs: ObservableObject {
     func apply(_ settings: AppSettings) {
         if enabled != settings.tooltips { enabled = settings.tooltips }
         if detailed != settings.tooltipDetail { detailed = settings.tooltipDetail }
-        // AppKit shows SwiftUI's tooltips too and reads how long to wait from this default. It goes in
-        // the registration domain, which lives in memory only: nothing is written to the preferences
-        // file (which the installed app and a dev copy may share), and a `defaults write` still wins.
-        let key = "NSInitialToolTipDelay", defaults = UserDefaults.standard
+        TooltipDelayControl.set(seconds: Double(settings.tooltipDelay.milliseconds) / 1000)
+    }
+}
+
+/// How long AppKit waits before a tooltip, SwiftUI's included. AppKit reads `NSInitialToolTipDelay`
+/// only once, when its tooltip manager is made, so changing the default later does nothing; the
+/// manager's own setter takes effect at once. It is not public API, so it is asked for by name and
+/// skipped if a later macOS drops it; the default, set first, then still covers the next launch.
+@MainActor
+enum TooltipDelayControl {
+    private static let manager: NSObject? = {
+        guard let type = NSClassFromString("NSToolTipManager") as AnyObject?,
+              type.responds(to: NSSelectorFromString("sharedToolTipManager")) else { return nil }
+        return type.perform(NSSelectorFromString("sharedToolTipManager"))?.takeUnretainedValue() as? NSObject
+    }()
+
+    static func set(seconds: Double) {
+        // In the registration domain, which lives in memory only: nothing is written to the
+        // preferences file, which the installed app and a dev copy may share.
+        let defaults = UserDefaults.standard, key = "NSInitialToolTipDelay"
         var registered = defaults.volatileDomain(forName: UserDefaults.registrationDomain)
-        let wanted = settings.tooltipDelay.milliseconds
-        if registered[key] as? Int != wanted {
-            if let wanted { registered[key] = wanted } else { registered.removeValue(forKey: key) }
+        if registered[key] as? Int != Int(seconds * 1000) {
+            registered[key] = Int(seconds * 1000)
             defaults.setVolatileDomain(registered, forName: UserDefaults.registrationDomain)
         }
+        let selector = NSSelectorFromString("setInitialToolTipDelay:")
+        guard let manager, manager.responds(to: selector), let method = class_getMethodImplementation(type(of: manager), selector) else { return }
+        typealias Setter = @convention(c) (AnyObject, Selector, Double) -> Void
+        unsafeBitCast(method, to: Setter.self)(manager, selector, seconds)
+    }
+
+    /// The delay AppKit will use, in seconds, as it works it out before showing a tooltip; nil when
+    /// it cannot be asked. For tests: it says whether the setting really took.
+    static var current: Double? {
+        let selector = NSSelectorFromString("_getDisplayDelay:inQuickMode:forView:")
+        guard let manager, manager.responds(to: selector), let method = class_getMethodImplementation(type(of: manager), selector) else { return nil }
+        typealias Getter = @convention(c) (AnyObject, Selector, UnsafeMutablePointer<Double>, UnsafeMutablePointer<ObjCBool>, NSView?) -> Void
+        var delay = -1.0, quick = ObjCBool(false)
+        unsafeBitCast(method, to: Getter.self)(manager, selector, &delay, &quick, NSView())
+        return delay >= 0 ? delay : nil
     }
 }
 

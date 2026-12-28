@@ -44,8 +44,13 @@ private func tip(_ app: AppDriver, _ id: String) -> String {
         let settings = nodes(app, window: "settings")
         #expect(settings.first { $0["id"] as? String == "setting.tooltipDetail" }?["disabled"] as? Bool == true)
 
-        // The delay is read from the settings file like the rest.
+        // The delay is what AppKit itself will wait, asked of it, and a change takes while the app
+        // runs (setting AppKit's default after launch did nothing: it read it once, at 1.5 s).
+        func delay() -> Int? { (app.state["tooltips"] as? [String: Any])?["delay"] as? Int }
+        #expect(await app.wait("normal delay") { delay() == 500 })
         try (config() + "tooltip-delay = short\n").write(to: app.stateDir.appendingPathComponent("config"), atomically: true, encoding: .utf8)
-        #expect(await app.wait("short delay") { (app.state["tooltips"] as? [String: Any])?["delay"] as? Int == 250 })
+        #expect(await app.wait("short delay") { delay() == 100 })
+        try (config() + "tooltip-delay = long\n").write(to: app.stateDir.appendingPathComponent("config"), atomically: true, encoding: .utf8)
+        #expect(await app.wait("long delay") { delay() == 1500 })
     }
 }

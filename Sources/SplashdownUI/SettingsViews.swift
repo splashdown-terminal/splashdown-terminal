@@ -454,7 +454,7 @@ struct TooltipSettings: View {
                         .autoID("setting.tooltips")
                 }
                 Divider().overlay(Tok.stroke)
-                SettingRow(title: "Delay", detail: "How long the pointer rests before a tooltip shows. Normal is the Mac's own.") {
+                SettingRow(title: "Delay", detail: "How long the pointer rests before a tooltip shows: 0.1 s, 0.5 s or 1.5 s (the Mac's own).") {
                     Picker("", selection: bind(\.tooltipDelay)) {
                         ForEach(TooltipDelay.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
