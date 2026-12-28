@@ -25,11 +25,32 @@ import Testing
         s.sessionProjectIcon = false
         s.sidebarGit = false
         let text = ConfigFile.serialize(s)
-        #expect(text.contains("toolbar-hidden = usage,skills,improve,todos,prompts,dictate,overview"))
+        #expect(text.contains("toolbar-hidden = single,multi,overview,prompts,dictate,improve,usage,skills,todos"))
         #expect(text.contains("session-row-style = compact"))
         let (back, diags) = ConfigFile.parse(text)
         #expect(diags.isEmpty)
         #expect(back == s)
+    }
+
+    /// The bar's order from the left, as the owner asked for it; the view lays the buttons out in this order.
+    @Test func theBarReadsSingleMultiOverviewPromptsDictateImproveAndSearchLast() {
+        #expect(ToolbarItem.allCases == [.single, .multi, .overview, .prompts, .dictate, .improve, .actions, .tokens, .skills, .todos, .search])
+        // Added after `toolbar-hidden` lists were written, so they show in a file that does not name them.
+        #expect(ConfigFile.parse("toolbar-hidden = tokens").settings.shows(.single))
+        #expect(ConfigFile.parse("toolbar-hidden = tokens").settings.shows(.multi))
+        #expect(ConfigFile.parse("toolbar-hidden = single,multi").settings.toolbarItems == Set(ToolbarItem.allCases).subtracting([.single, .multi]))
+    }
+
+    @Test func singleIsTheDefaultLayoutAndMultiIsKeptInTheFile() {
+        #expect(Settings().layoutMode == .single)
+        var s = Settings()
+        s.layoutMode = .multi
+        let text = ConfigFile.serialize(s)
+        #expect(text.contains("layout-mode = multi"))
+        #expect(ConfigFile.parse(text).settings.layoutMode == .multi)
+        let (bad, diags) = ConfigFile.parse("layout-mode = tiles")
+        #expect(bad.layoutMode == .single)
+        #expect(diags.count == 1)
     }
 
     @Test func noButtonsAndBadValuesAreUnderstood() {

@@ -347,6 +347,8 @@ struct ToolbarSettings: View {
 extension SplashdownCore.ToolbarItem {
     var symbol: String {
         switch self {
+        case .single: return "rectangle"
+        case .multi: return "rectangle.split.2x1"
         case .actions: return "tray.full"
         case .tokens: return "chart.bar.xaxis"
         case .skills: return "sparkles"
@@ -362,6 +364,8 @@ extension SplashdownCore.ToolbarItem {
     /// The action behind the button, as named in the key bindings.
     var action: String {
         switch self {
+        case .single: return "layout_single"
+        case .multi: return "layout_multi"
         case .actions: return "toggle_inbox"
         case .tokens: return "toggle_usage"
         case .skills: return "toggle_skills"
@@ -376,6 +380,8 @@ extension SplashdownCore.ToolbarItem {
 
     var detail: String {
         switch self {
+        case .single: return "One session at a time"
+        case .multi: return "Sessions side by side: drag one onto a pane's side"
         case .actions: return "Everything that needs you"
         case .tokens: return "Plan usage and tokens per session"
         case .skills: return "Claude Code skills: use per session, on or off"

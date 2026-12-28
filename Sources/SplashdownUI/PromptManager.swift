@@ -828,6 +828,7 @@ enum PromptDrag {
     /// dropped on another app it is simply the prompt's text.
     @MainActor static func provider(_ model: AppModel, _ prompt: SavedPrompt) -> NSItemProvider {
         model.draggingPromptFolderID = nil
+        model.endSessionDrag()
         model.draggingPromptID = prompt.deletedAt == nil ? prompt.id : nil
         return NSItemProvider(object: prompt.body as NSString)
     }

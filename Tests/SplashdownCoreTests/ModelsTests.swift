@@ -190,3 +190,47 @@ import Testing
         #expect(ActionOption(label: "Yes", keys: "1").keys == "1")
     }
 }
+
+@Suite struct PanePlacingTests {
+    let name: (ID) -> String = { $0 }
+
+    @Test func aSessionDroppedOnEachSideOfAPaneGoesBesideItThere() {
+        let one = PaneLayout.leaf("a")
+        #expect(one.placing("b", at: .left, of: "a").describe(name) == "h(b,a)")
+        #expect(one.placing("b", at: .right, of: "a").describe(name) == "h(a,b)")
+        #expect(one.placing("b", at: .top, of: "a").describe(name) == "v(b,a)")
+        #expect(one.placing("b", at: .bottom, of: "a").describe(name) == "v(a,b)")
+        #expect(one.placing("b", at: .center, of: "a").describe(name) == "b")
+        // Inside a split only the pane dropped on is split; the rest keeps its place and size.
+        let two = PaneLayout.split(axis: .horizontal, ratio: 0.3, first: .leaf("a"), second: .leaf("c"))
+        let placed = two.placing("b", at: .bottom, of: "c")
+        #expect(placed.describe(name) == "h(a,v(c,b))")
+        guard case .split(_, let ratio, _, _) = placed else { Issue.record("not a split"); return }
+        #expect(ratio == 0.3)
+    }
+
+    @Test func aPaneDraggedElsewhereMovesAndOntoTheMiddleChangesPlaces() {
+        let three = PaneLayout.leaf("a").placing("b", at: .right, of: "a").placing("c", at: .bottom, of: "b")
+        #expect(three.describe(name) == "h(a,v(b,c))")
+        // Moved: its old pane closes, so it is not shown twice.
+        #expect(three.placing("c", at: .left, of: "a").describe(name) == "h(h(c,a),b)")
+        #expect(three.placing("a", at: .top, of: "c").describe(name) == "v(b,v(a,c))")
+        // Onto the middle of another pane: the two change places.
+        #expect(three.placing("a", at: .center, of: "c").describe(name) == "h(c,v(b,a))")
+        // Onto itself, or onto a pane that is not there: nothing changes.
+        #expect(three.placing("a", at: .right, of: "a") == three)
+        #expect(three.placing("a", at: .right, of: "zz") == three)
+        #expect(three.placing("a", at: .center, of: "a") == three)
+    }
+
+    @Test func theMiddleOfAPaneReplacesAndItsSidesSplit() {
+        #expect(PaneEdge.at(x: 50, y: 50, width: 100, height: 100) == .center)
+        #expect(PaneEdge.at(x: 5, y: 50, width: 100, height: 100) == .left)
+        #expect(PaneEdge.at(x: 95, y: 40, width: 100, height: 100) == .right)
+        #expect(PaneEdge.at(x: 50, y: 3, width: 100, height: 100) == .top)
+        #expect(PaneEdge.at(x: 60, y: 97, width: 100, height: 100) == .bottom)
+        // In a wide pane the sides are measured each against its own length.
+        #expect(PaneEdge.at(x: 300, y: 10, width: 1000, height: 100) == .top)
+        #expect(PaneEdge.at(x: 0, y: 0, width: 0, height: 0) == .center)
+    }
+}

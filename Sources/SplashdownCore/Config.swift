@@ -4,9 +4,18 @@ public enum CursorShape: String, Codable, CaseIterable, Sendable { case block, b
 public enum NotifyMode: String, Codable, CaseIterable, Sendable { case never, unfocused, always }
 /// How the sidebar groups sessions.
 public enum SidebarArrange: String, Codable, CaseIterable, Sendable { case type, folder, recent }
+/// How the sessions of a context share the window. `layout-mode` in the settings file.
+public enum LayoutMode: String, Codable, CaseIterable, Sendable {
+    /// The selected session fills the window; the panes arranged in Multi are kept for later.
+    case single
+    /// The panes side by side and below each other; a session dragged onto a pane's edge goes there.
+    case multi
+}
 /// A button in the menu bar above the terminals.
 public enum ToolbarItem: String, Codable, CaseIterable, Sendable {
-    case actions, tokens, skills, improve, todos, prompts, dictate, overview, search
+    // In the order the bar shows them, from the left (decided by the product owner, 2026-12-28:
+    // Single, Multi, Overview, Prompt Manager, Dictate, Improve, the others, then Search).
+    case single, multi, overview, prompts, dictate, improve, actions, tokens, skills, todos, search
 
     /// Shown until the user says otherwise; Inbox and Todos are opt-in.
     /// Decided by the product owner (2026-11-28): Inbox and Todos are hidden until the user
@@ -37,6 +46,8 @@ public enum ToolbarItem: String, Codable, CaseIterable, Sendable {
 
     public var title: String {
         switch self {
+        case .single: return "Single"
+        case .multi: return "Multi"
         case .actions: return "Inbox"
         case .tokens: return "Usage"
         case .skills: return "Skills"
@@ -144,6 +155,7 @@ public struct Settings: Equatable, Sendable {
     public var showHideHotkey: Bool = true
     public var doubleShiftSearch: Bool = true
     public var sidebarArrange: SidebarArrange = .type
+    public var layoutMode: LayoutMode = .single
     /// The language dictation listens for, such as `sv-SE`. Empty: the language the Mac is set to.
     public var dictationLanguage: String = ""
     public var sidebarWidth: Double = 248
@@ -317,6 +329,8 @@ public enum ConfigFile {
                 if let v = Double(value), v >= 160, v <= 1600 { s.panelWidth = v } else { bad(line, key, value) }
             case "sidebar-arrange":
                 if let v = SidebarArrange(rawValue: value) { s.sidebarArrange = v } else { bad(line, key, value) }
+            case "layout-mode":
+                if let v = LayoutMode(rawValue: value) { s.layoutMode = v } else { bad(line, key, value) }
             case "toolbar-hidden":
                 // The buttons hidden, so a button added in a later version shows up by itself.
                 let names = value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
@@ -397,6 +411,7 @@ public enum ConfigFile {
         Entry(keys: ["show-hide-hotkey", "quick-terminal-hotkey"]) { String($0.showHideHotkey) },
         Entry(keys: ["double-shift-search"]) { String($0.doubleShiftSearch) },
         Entry(keys: ["sidebar-arrange"]) { $0.sidebarArrange.rawValue },
+        Entry(keys: ["layout-mode"]) { $0.layoutMode.rawValue },
         Entry(keys: ["dictation-language"]) { $0.dictationLanguage },
         Entry(keys: ["sidebar-width"]) { trim($0.sidebarWidth) },
         Entry(keys: ["panel-width"]) { trim($0.panelWidth) },

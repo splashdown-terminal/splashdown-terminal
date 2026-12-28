@@ -149,6 +149,8 @@ extension AppModel {
             "new_prompt": { $0.openPrompts(); $0.newPrompt() },
             "toggle_dictation": { $0.toggleDictation() },
             "toggle_overview": { $0.showOverview.toggle() },
+            "layout_single": { $0.setLayoutMode(.single) },
+            "layout_multi": { $0.setLayoutMode(.multi) },
             "toggle_compact_view": { $0.toggleCompactView() },
             "toggle_sidebar": { $0.sidebarVisible.toggle() },
             "arrange_by_type": { $0.setArrange(.type) },

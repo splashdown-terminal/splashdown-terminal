@@ -176,6 +176,57 @@ import Testing
         #expect(app.session(third)?["runState"] as? String == "running")
     }
 
+    /// Single shows the selected session alone and keeps the panes; Multi shows them, and a session
+    /// dropped on a pane's side goes beside it there.
+    @Test func singleShowsOneSessionAndMultiArrangesThemByDropping() async throws {
+        let app = try await AppDriver.start()
+        defer { app.cleanup() }
+        let a = await app.newShell()
+        let b = await app.newShell()
+        let c = await app.newShell()
+        #expect(app.string("layoutMode") == "single")
+        #expect(app.string("layoutTree") == c)
+
+        // The bar from the left: Single, Multi, Overview, Prompt Manager, Dictate, Improve, …, Search.
+        let ids = try app.call(["cmd": "ids"])["ids"] as? [String: [Double]] ?? [:]
+        let order = ["toolbar.single", "toolbar.multi", "toolbar.overview", "toolbar.prompts", "toolbar.dictate", "toolbar.improve", "toolbar.search"]
+        let xs = order.compactMap { ids[$0]?[0] }
+        #expect(xs.count == order.count, "missing: \(order.filter { ids[$0] == nil })")
+        #expect(xs == xs.sorted(), "\(zip(order, xs).map { "\($0) \(Int($1))" })")
+
+        await app.click("toolbar.multi") { app.string("layoutMode") == "multi" }
+        func drop(_ session: String, _ edge: String, of onto: String) throws -> Bool {
+            try app.call(["cmd": "sessionDrop", "session": session, "onto": onto, "edge": edge])["ok"] as? Bool ?? false
+        }
+        #expect(try drop(a, "right", of: c))
+        #expect(try drop(b, "bottom", of: a))
+        await app.wait("arranged") { app.string("layoutTree") == "h(\(c),v(\(a),\(b)))" && app.string("focusedName") == b }
+        // Typing goes to the session just dropped.
+        await app.waitPrompt(b)
+        app.command("echo dropped-$((40+2))")
+        #expect(await app.waitScreen("dropped-42", in: b))
+        // A pane moved by its title: its old place closes. Onto the middle of another, the two change places.
+        #expect(try drop(c, "top", of: b))
+        await app.wait("moved") { app.string("layoutTree") == "v(\(a),v(\(c),\(b)))" }
+        #expect(try drop(a, "center", of: b))
+        await app.wait("swapped") { app.string("layoutTree") == "v(\(b),v(\(c),\(a)))" }
+        #expect(try !drop(a, "left", of: a))
+
+        // Single shows only the selected session; going through other sessions there does not undo
+        // the arrangement made in Multi.
+        await app.click("toolbar.single") { app.string("layoutMode") == "single" }
+        let d = await app.newShell()
+        await app.click("session.\(c)") { app.string("focusedName") == c }
+        await app.click("session.\(d)") { app.string("focusedName") == d }
+        await app.click("toolbar.multi") { app.string("layoutMode") == "multi" && app.string("layoutTree") == "v(\(b),v(\(c),\(a)))" }
+
+        // A split made in Single is shown: ⌘D switches to Multi.
+        await app.click("toolbar.single") { app.string("layoutMode") == "single" }
+        app.key("d", "cmd")
+        await app.wait("split shows") { app.string("layoutMode") == "multi" && (app.state["panes"] as? [String])?.count == 4 }
+        #expect(app.sessionNames.contains(d))
+    }
+
     /// One app for both: the second part needs sessions, and the first makes one.
     @Test func aTypedCommandRunsAndNumberAndArrowShortcutsSwitchSessions() async throws {
         let app = try await AppDriver.start()

@@ -389,6 +389,21 @@ public enum SplitAxis: String, Codable, Sendable {
     public init(from decoder: Decoder) throws { self = try decodeEnum(decoder, fallback: .horizontal) }
 }
 
+/// Where on a pane a dragged session lands: beside it on one of its sides, or in its place.
+public enum PaneEdge: String, Sendable, CaseIterable {
+    case left, right, top, bottom, center
+
+    /// The part of a pane of `size` that a point is over: the middle half each way is the centre,
+    /// otherwise the side the point is nearest to.
+    public static func at(x: Double, y: Double, width: Double, height: Double) -> PaneEdge {
+        guard width > 0, height > 0 else { return .center }
+        let fx = min(1, max(0, x / width)), fy = min(1, max(0, y / height))
+        if fx > 0.25, fx < 0.75, fy > 0.25, fy < 0.75 { return .center }
+        let distances: [(PaneEdge, Double)] = [(.left, fx), (.right, 1 - fx), (.top, fy), (.bottom, 1 - fy)]
+        return distances.min { $0.1 < $1.1 }!.0
+    }
+}
+
 public indirect enum PaneLayout: Codable, Equatable, Sendable {
     case leaf(ID)
     case split(axis: SplitAxis, ratio: Double, first: PaneLayout, second: PaneLayout)
@@ -455,6 +470,42 @@ public indirect enum PaneLayout: Codable, Equatable, Sendable {
         var result: PaneLayout? = self
         for id in sessionIDs where !valid.contains(id) { result = result?.removing(id) }
         return result
+    }
+
+    /// Puts `new` at one edge of the pane showing `target`, or in its place (`center`). A session that
+    /// already has a pane moves: from the centre it changes places with `target`, from an edge its old
+    /// pane closes. Nothing changes when `target` has no pane or is `new` itself.
+    public func placing(_ new: ID, at edge: PaneEdge, of target: ID) -> PaneLayout {
+        guard new != target, contains(target) else { return self }
+        if edge == .center {
+            guard contains(new) else { return replacing(target, with: new) }
+            // Through a name no session has, so the two do not both become one.
+            let marker = "\u{0}swap"
+            return replacing(new, with: marker).replacing(target, with: new).replacing(marker, with: target)
+        }
+        // `target` is still there once `new` is taken out, as the two are different panes.
+        guard let rest = contains(new) ? removing(new) : self else { return self }
+        return rest.inserting(new, at: edge, of: target)
+    }
+
+    private func inserting(_ new: ID, at edge: PaneEdge, of target: ID) -> PaneLayout {
+        switch self {
+        case .leaf(let id):
+            guard id == target else { return self }
+            let axis: SplitAxis = edge == .left || edge == .right ? .horizontal : .vertical
+            let before = edge == .left || edge == .top
+            return .split(axis: axis, ratio: 0.5, first: .leaf(before ? new : id), second: .leaf(before ? id : new))
+        case .split(let ax, let ratio, let a, let b):
+            return .split(axis: ax, ratio: ratio, first: a.inserting(new, at: edge, of: target), second: b.inserting(new, at: edge, of: target))
+        }
+    }
+
+    /// The panes as text, such as `h(a,v(b,c))`: for tests and the automation state.
+    public func describe(_ name: (ID) -> String) -> String {
+        switch self {
+        case .leaf(let id): return name(id)
+        case .split(let ax, _, let a, let b): return "\(ax == .horizontal ? "h" : "v")(\(a.describe(name)),\(b.describe(name)))"
+        }
     }
 
     /// Next or previous pane in reading order, wrapping around.
