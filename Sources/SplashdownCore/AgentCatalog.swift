@@ -147,8 +147,13 @@ public struct AgentDefinition: Codable, Equatable, Identifiable, Sendable {
     }
 
     /// `shell`: what reads the command. fish quotes in its own way; one whose quoting is not known here
-    /// gets an id only when that needs none.
-    public func resumeCommand(sessionID: String?, shell: ShellKind = .zsh) -> String {
+    /// gets an id only when that needs none. `shellPath` says more exactly which it is.
+    public func resumeCommand(sessionID: String?, shell: ShellKind = .zsh, shellPath: String? = nil) -> String {
+        if let shellPath, let sessionID, !sessionID.isEmpty, resume.contains("{id}"), !sessionID.hasPrefix("-"),
+           !sessionID.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }),
+           let quoted = ShellQuote.quote(sessionID, forShell: shellPath) {
+            return resume.replacingOccurrences(of: "{id}", with: quoted)
+        }
         // An id can come off the screen: one that would be read as an option, or as keys, is none.
         if let sessionID, !sessionID.isEmpty, resume.contains("{id}"), !sessionID.hasPrefix("-"),
            shell != .other || sessionID.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0)) }),

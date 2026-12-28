@@ -6,7 +6,7 @@ import Foundation
 ///
 /// Git takes what its worktrees share from the folder GIT_COMMON_DIR names. That is a private folder with
 /// the copy and a link to each of the other things.
-struct FrozenGit: Equatable, Sendable {
+public struct FrozenGit: Equatable, Sendable {
     var gitDir: String
     var folder: String
     var root: String
@@ -21,7 +21,7 @@ struct FrozenGit: Equatable, Sendable {
     static let commands: Set<String> = ["status", "rev-list", "rev-parse", "merge-tree", "merge-base", "symbolic-ref", "show-ref", "ls-tree", "remote"]
 
     init?(root: String, gitDir: String, common: String) {
-        guard let home = FrozenGit.home else { return nil }
+        guard let home = FrozenGit.home() else { return nil }
         let config = common + "/config"
         let text: Data
         if let data = PlainFile.data(config, limit: 4 << 20) { text = data } else {
@@ -29,11 +29,14 @@ struct FrozenGit: Equatable, Sendable {
             text = Data()
         }
         let folder = home + "/" + UUID().uuidString
+        // Also what else is there: a program the user has allowed may keep its own things in the shared folder.
+        let present = (try? FileManager.default.contentsOfDirectory(atPath: common)) ?? []
+        let names = Set(FrozenGit.shared).union(present.filter { $0 != "config" })
         guard mkdir(folder, 0o700) == 0 else { return nil }
         self.init(gitDir: gitDir, folder: folder, root: root)
         // Readable by the user alone: an address in it can hold a password.
         guard FileManager.default.createFile(atPath: folder + "/config", contents: text, attributes: [.posixPermissions: 0o600]),
-              FrozenGit.shared.allSatisfy({ symlink(common + "/" + $0, folder + "/" + $0) == 0 }) else {
+              names.allSatisfy({ symlink(common + "/" + $0, folder + "/" + $0) == 0 }) else {
             remove(after: 0)
             return nil
         }
@@ -60,18 +63,34 @@ struct FrozenGit: Equatable, Sendable {
         if seconds == 0 { now() } else { DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + seconds) { now() } }
     }
 
-    /// This process's folder for the copies, removed when it ends. One left by a process that was killed goes the next time.
-    private static let home: String? = {
+    /// This process's folder for the copies, removed when it ends. The system may tidy it away before that: it is then made again.
+    private static func home() -> String? {
+        lock.withLock {
+            guard let path = place else { return nil }
+            return mkdir(path, 0o700) == 0 || errno == EEXIST && isOwnFolder(path) ? path : nil
+        }
+    }
+
+    private static let lock = NSLock()
+
+    private static func isOwnFolder(_ path: String) -> Bool {
+        var info = stat()
+        return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR && info.st_uid == getuid() && info.st_mode & 0o077 == 0
+    }
+
+    /// Its name. A folder left by a process that was killed goes now, and so does one from before this process
+    /// took over from the last version of the service (it keeps the number).
+    static let place: String? = {
         let base = NSTemporaryDirectory(), prefix = "splashdown-git-"
         for name in (try? FileManager.default.contentsOfDirectory(atPath: base)) ?? [] where name.hasPrefix(prefix) {
-            guard let pid = Int32(name.dropFirst(prefix.count).prefix { $0 != "-" }), kill(pid, 0) != 0, errno == ESRCH else { continue }
+            guard let pid = Int32(name.dropFirst(prefix.count).prefix { $0 != "-" }), pid == getpid() || kill(pid, 0) != 0 && errno == ESRCH else { continue }
             try? FileManager.default.removeItem(atPath: base + "/" + name)
         }
         let path = (base as NSString).appendingPathComponent("\(prefix)\(getpid())-\(UUID().uuidString.prefix(8))")
-        guard mkdir(path, 0o700) == 0 else { return nil }
         atexit { FrozenGit.tidy() }
         return path
     }()
 
-    private static func tidy() { if let home { try? FileManager.default.removeItem(atPath: home) } }
+    /// Removes this process's copies; they are made again when needed.
+    public static func tidy() { if let place { try? FileManager.default.removeItem(atPath: place) } }
 }

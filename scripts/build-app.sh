@@ -79,14 +79,15 @@ if [ "$IDENTITY" != - ]; then
   if [ -n "${CODESIGN_IDENTITY:-}" ]; then SIGN+=(--timestamp); else SIGN+=(--timestamp=none); fi
 fi
 sign() {
-  codesign "${SIGN[@]}" "$1" >/dev/null && return
+  codesign "${SIGN[@]}" "$@" >/dev/null && return
   echo "Could not sign the app; nothing was replaced." >&2
   if [ "$IDENTITY" != - ]; then
     echo "If macOS asks whether codesign may use the key, allow it. CODESIGN_IDENTITY=- builds without the certificate." >&2
   fi
   exit 1
 }
-sign "$APP/Contents/MacOS/splashdownctl"
+# The service looks for these names (CodeIdentity.identifiers); the app's is in its Info.plist.
+sign --identifier splashdownctl "$APP/Contents/MacOS/splashdownctl"
 sign "$APP"
 rm -rf dist/Splashdown.app
 mv "$APP" dist/Splashdown.app

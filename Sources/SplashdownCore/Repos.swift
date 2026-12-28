@@ -207,7 +207,7 @@ public enum Repos {
     @discardableResult
     static func act(_ arguments: [String], in root: String) -> Output {
         checked(GitGuard.verdict(root, submodules: true)) {
-            GitGuard.writesStayInside(root) ? run(arguments, in: root) : (128, "", linksLeadOut)
+            GitGuard.writesStayInside(root, submodules: true) ? run(arguments, in: root) : (128, "", linksLeadOut)
         }
     }
 
@@ -1025,6 +1025,11 @@ public enum ClaudeCLI {
         }
         let unmarked = files.filter { !Repos.hasMarkers(root + "/" + $0) }
         let guarded = Repos.programFiles(root)
+        // What Claude makes of a hook would run at the commit that follows.
+        let hooks = Set(guarded.keys.compactMap(GitGuard.real))
+        if let hook = files.first(where: { GitGuard.real(root + "/" + $0).map(hooks.contains) == true }) {
+            throw Repos.Failure("\((hook as NSString).lastPathComponent) in \(status.name) is in conflict and is a program git runs: resolve that one by hand, then press again")
+        }
         let signIn = signInSettings(environment)
         defer { if let signIn { try? FileManager.default.removeItem(at: signIn) } }
         let extra = ["--restricted"] + (signIn.map { ["--settings", $0.path] } ?? [])

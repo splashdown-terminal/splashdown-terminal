@@ -44,6 +44,8 @@ extension SessionHost {
         let arguments: [String] = [ctl, "daemon", "--adopt", file.path]
         var argv: [UnsafeMutablePointer<CChar>?] = arguments.map { strdup($0) }
         argv.append(nil)
+        // Nothing registered to run at the end of a process runs here.
+        FrozenGit.tidy()
         execv(ctl, argv)
 
         let reason = String(cString: strerror(errno))

@@ -80,9 +80,10 @@ import Testing
         confirmed.workspace.todos[0].createdAt = t0.addingTimeInterval(0.0004) // rounded on the way
         #expect(edits.apply(to: confirmed, now: t0.addingTimeInterval(0.1)) == confirmed)
         #expect(edits.isEmpty)
-        // Never confirmed: the service's word is final after a second.
+        // Never confirmed: the service's word is final in the end, but not while it may only be slow.
         edits.note(todos: [], now: t0)
-        #expect(edits.apply(to: confirmed, now: t0.addingTimeInterval(2)).workspace.todos.count == 2)
+        #expect(edits.apply(to: confirmed, now: t0.addingTimeInterval(5)).workspace.todos.isEmpty)
+        #expect(edits.apply(to: confirmed, now: t0.addingTimeInterval(16)).workspace.todos.count == 2)
         #expect(edits.isEmpty)
     }
 

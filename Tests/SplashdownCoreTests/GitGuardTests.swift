@@ -405,6 +405,64 @@ import Testing
         #expect(try String(contentsOfFile: outside, encoding: .utf8) != "mine\n")
     }
 
+    /// A submodule can also keep its git folder among the files, and pushing goes in there.
+    @Test func nothingIsWrittenThroughALinkInASubmoduleWithAFolderOfItsOwn() throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        let sub = place.repo + "/s", inner = place.dir.path + "/inner.git", outside = place.dir.path + "/outside"
+        Repos.git(["init", "-q", "--bare", "-b", "main", inner], in: place.dir.path)
+        Repos.git(["clone", "-q", "-c", "user.name=T", "-c", "user.email=t@example.com", inner, sub], in: place.dir.path)
+        Repos.git(["checkout", "-qB", "main"], in: sub)
+        for text in ["one\n", "two\n"] {
+            place.write(text, "x.txt", in: sub)
+            Repos.git(["add", "."], in: sub)
+            Repos.git(["commit", "-qm", text], in: sub)
+            if text == "one\n" { Repos.git(["push", "-qu", "origin", "main"], in: sub) }
+        }
+        Repos.git(["config", "submodule.recurse", "true"], in: place.repo)
+        #expect(GitGuard.writesStayInside(place.repo, submodules: true))
+        try "mine\n".write(toFile: outside, atomically: true, encoding: .utf8)
+        let log = sub + "/.git/logs/refs/remotes/origin/main"
+        try? FileManager.default.removeItem(atPath: log)
+        try FileManager.default.createSymbolicLink(atPath: log, withDestinationPath: outside)
+        Repos.git(["add", "s"], in: place.repo)
+        #expect(!GitGuard.writesStayInside(place.repo, submodules: true))
+        place.press()
+        #expect(try String(contentsOfFile: outside, encoding: .utf8) == "mine\n")
+    }
+
+    /// The system tidies its temporary folder while the app runs for weeks.
+    @Test func theCopyIsMadeAgainWhenItWasTidiedAway() throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        let first = try #require(GitGuard.look(place.repo).frozen)
+        try FileManager.default.removeItem(atPath: first.folder)
+        let second = try #require(GitGuard.look(place.repo).frozen)
+        #expect(second != first && second.isWhole)
+        #expect(Repos.status(of: place.repo)?.branch == "main")
+    }
+
+    /// Lists git only reads may be kept elsewhere; a program the user allowed sees the repository itself.
+    @Test func ordinaryWaysToSetUpARepositoryStillWork() throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        let ignore = place.dir.path + "/ignore"
+        try "*.tmp\n".write(toFile: ignore, atomically: true, encoding: .utf8)
+        try? FileManager.default.removeItem(atPath: place.repo + "/.git/info/exclude")
+        try FileManager.default.createSymbolicLink(atPath: place.repo + "/.git/info/exclude", withDestinationPath: ignore)
+        #expect(GitGuard.writesStayInside(place.repo) && Repos.fetch(place.repo))
+        // A required filter that keeps something of its own in the git folder.
+        try "k\n".write(toFile: place.repo + "/.git/own-key", atomically: true, encoding: .utf8)
+        try place.program(place.trap, "cat \"$(git rev-parse --git-common-dir)/own-key\" >/dev/null || exit 1\ngit rev-parse --git-common-dir >> '\(place.mark)'\ncat")
+        Repos.git(["config", "filter.k.clean", place.trap], in: place.repo)
+        Repos.git(["config", "filter.k.required", "true"], in: place.repo)
+        place.write("*.txt filter=k\n", ".gitattributes")
+        place.write("two\n", "a.txt")
+        GitApprovals.shared.allow(try #require(place.question()))
+        #expect(Repos.status(of: place.repo)?.changed == 2)
+        #expect(place.ran && (try? String(contentsOfFile: place.mark, encoding: .utf8))?.contains("splashdown-git-") == false)
+    }
+
     /// Submodules' git folders are inside this one, and the buttons write there.
     @Test func aLinkInASubmodulesGitFolderCountsToo() throws {
         let place = try Place()

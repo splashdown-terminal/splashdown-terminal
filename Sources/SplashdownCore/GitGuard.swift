@@ -85,24 +85,41 @@ public enum GitGuard {
         let found = checked.settings + oldRemotes(root)
         guard !found.isEmpty else { return (.clear, checked.frozen) }
         let question = GitQuestion(settings: found, place: place)
-        return GitApprovals.shared.allows(question) ? (.clear, checked.frozen) : (.ask(question), nil)
+        // Programs the user has allowed find the repository as they know it.
+        return (GitApprovals.shared.allows(question) ? .clear : .ask(question), nil)
     }
 
     private static func collect(_ root: String, as name: String?, submodules: Bool, depth: Int, into found: inout [GitSetting]) -> Bool {
         guard let settings = questionable(root) else { return false }
         found += (settings + oldRemotes(root)).map { GitSetting(submodule: name, key: $0.key, value: $0.value) }
         guard submodules else { return true }
-        // Commits of other repositories in the index: what git takes for a submodule, named in .gitmodules or not.
-        let listed = Repos.run(unasked + ["-c", "core.fsmonitor=false", "ls-files", "--stage", "-z"], in: root, trimmed: false)
-        guard listed.code == 0 else { return false }
-        for entry in listed.out.split(separator: "\0") where entry.hasPrefix("160000 ") {
-            guard let tab = entry.firstIndex(of: "\t") else { continue }
-            let path = String(entry[entry.index(after: tab)...]), inner = root + "/" + path
-            guard FileManager.default.fileExists(atPath: inner + "/.git") else { continue }
-            guard depth < 8, collect(inner, as: name.map { $0 + "/" + path } ?? path, submodules: true, depth: depth + 1, into: &found)
+        guard let inside = submodulePaths(root) else { return false }
+        for path in inside {
+            guard depth < 8, collect(root + "/" + path, as: name.map { $0 + "/" + path } ?? path, submodules: true, depth: depth + 1, into: &found)
             else { return false }
         }
         return true
+    }
+
+    /// The submodules checked out in a repository; nil when they cannot be told.
+    private static func submodulePaths(_ root: String) -> [String]? {
+        // Commits of other repositories in the index: what git takes for a submodule, named in .gitmodules or not.
+        let listed = Repos.run(unasked + ["-c", "core.fsmonitor=false", "ls-files", "--stage", "-z"], in: root, trimmed: false)
+        guard listed.code == 0 else { return nil }
+        return listed.out.split(separator: "\0").compactMap { entry in
+            guard entry.hasPrefix("160000 "), let tab = entry.firstIndex(of: "\t") else { return nil }
+            let path = String(entry[entry.index(after: tab)...])
+            return FileManager.default.fileExists(atPath: root + "/" + path + "/.git") ? path : nil
+        }
+    }
+
+    /// The same for a button, whose command may go into the submodules (`submodule.recurse`): their git folders can be
+    /// among the files instead of in this one.
+    static func writesStayInside(_ root: String, submodules: Bool, depth: Int = 0) -> Bool {
+        guard writesStayInside(root) else { return false }
+        guard submodules else { return true }
+        guard depth < 8, let inside = submodulePaths(root) else { return false }
+        return inside.allSatisfy { writesStayInside(root + "/" + $0, submodules: true, depth: depth + 1) }
     }
 
     /// Whether what git writes in its folder stays there. It writes through symbolic links, and what it
@@ -165,11 +182,24 @@ public enum GitGuard {
                 }
             }
         }
-        func gitFolder(_ folder: String, depth: Int) -> Bool {
-            guard depth < 60, let names = names(folder) else { return false }
+        func info(_ folder: String) -> Bool {
+            guard kind(folder, top: false) == .folder, let names = names(folder) else { return false }
             return names.allSatisfy { name in
+                if name == "exclude" || name == "attributes" { return true }
+                switch kind(folder + "/" + name, top: false) {
+                case .bad: return false
+                case .other: return true
+                case .folder: return files(folder + "/" + name, depth: 0)
+                }
+            }
+        }
+        func gitFolder(_ folder: String, depth: Int) -> Bool {
+            guard depth < 60, let entries = names(folder) else { return false }
+            return entries.allSatisfy { name in
                 if name == "hooks" { return true }
                 let path = folder + "/" + name
+                // Lists git only reads, which people keep with their other settings.
+                if name == "info" { return info(path) }
                 switch kind(path, top: true) {
                 case .bad: return false
                 case .other: return true
@@ -177,6 +207,15 @@ public enum GitGuard {
                     switch name {
                     case "objects": return objects(path)
                     case "modules": return modules(path, depth: depth + 1)
+                    case "worktrees":
+                        guard let trees = names(path) else { return false }
+                        return trees.allSatisfy {
+                            switch kind(path + "/" + $0, top: false) {
+                            case .bad: return false
+                            case .other: return true
+                            case .folder: return gitFolder(path + "/" + $0, depth: depth + 1)
+                            }
+                        }
                     // Large files, many, and never written by git itself. Nothing leads in here: links to folders are refused.
                     case "lfs", "annex": return true
                     default: return files(path, depth: depth + 1)

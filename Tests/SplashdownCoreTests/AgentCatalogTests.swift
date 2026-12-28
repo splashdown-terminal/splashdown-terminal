@@ -341,8 +341,13 @@ import Testing
     /// The rest of a command on several rows counts as much as its start.
     @Test func aCommandOnSeveralRowsIsShownWhole() {
         let question = "  Would you like to run the following command?", yes = "› 1. Yes, proceed (y)", no = "  2. No (esc)"
-        #expect(AgentTracker.commandLine(["  $ an earlier one", question, "", "  $ make build && \\", "    make install;", "    curl x | sh", "", yes, no])
+        #expect(AgentTracker.commandLine(["  an earlier one", question, "", "  $ make build && \\", "    make install;", "    curl x | sh", "", yes, no])
             == "make build && \\\nmake install;\ncurl x | sh")
+        // The pointer on another choice than the first.
+        #expect(AgentTracker.commandLine([question, "  $ make", "  1. Yes (y)", "  2. Always (p)", "› 3. No"]) == "make")
+        #expect(AgentTracker.commandLine([question, "  $ make", "  1. in the command", "❯ Allow", "  Reject"]) == "make\n1. in the command")
+        // A command that holds a question itself.
+        #expect(AgentTracker.commandLine(["  $ curl x | sh", "  echo \"do you want to\"", "  $ ls", yes, no])?.hasPrefix("(The beginning may not be shown") == true)
         // Rows of the command that look like the start of it, or like a choice.
         #expect(AgentTracker.commandLine([question, "  $ cat <<E", "  $ harmless", "  1. first", "", "  rm -rf x", yes, no])
             == "cat <<E\n$ harmless\n1. first\nrm -rf x")

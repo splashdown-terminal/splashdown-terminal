@@ -21,7 +21,7 @@ esac
         let list = items.map { item -> String in
             let at = format.string(from: now.addingTimeInterval(TimeInterval(-60 * item.minutesAgo)))
             return """
-            {"databaseId":\(item.id),"workflowName":"\(item.workflow)","displayTitle":"Change \(item.id)","headBranch":"main",\
+            {"databaseId":\(item.id),"attempt":1,"workflowName":"\(item.workflow)","displayTitle":"Change \(item.id)","headBranch":"main",\
             "status":"\(item.status)","conclusion":"\(item.conclusion)","createdAt":"\(at)","startedAt":"\(at)",\
             "updatedAt":"\(at)","url":"https://github.com/o/proj/actions/runs/\(item.id)"}
             """

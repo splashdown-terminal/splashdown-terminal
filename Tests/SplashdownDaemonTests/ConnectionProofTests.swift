@@ -245,6 +245,14 @@ import Testing
             place.host.removeClient(probes[0])
             #expect(place.host.hasRoom(for: other))
             for probe in probes { place.host.removeClient(probe) }
+            // One session has a share of its own.
+            let key = { (probe: Harness.Probe) in ObjectIdentifier(probe) }
+            for probe in probes.prefix(SessionHost.maxPerSession) {
+                place.host.addClient(probe, peer: other)
+                place.host.roles[key(probe)] = .session("one")
+            }
+            #expect(!place.host.hasRoom(for: .session("one")) && place.host.hasRoom(for: .session("two")) && place.host.hasRoom(for: .tool))
+            for probe in probes { place.host.removeClient(probe) }
         }
     }
 
@@ -259,6 +267,7 @@ import Testing
         // The identifiers are those the build gives.
         let script = try String(contentsOf: UpdaterTests.root.appendingPathComponent("scripts/build-app.sh"), encoding: .utf8)
         #expect(script.contains("io.github.splashdown-terminal.splashdown"))
+        #expect(script.contains("sign --identifier splashdownctl "))
     }
 
     @Test func onlyTheInstalledCommandLineToolReplacesTheService() async throws {

@@ -210,7 +210,10 @@ extension SessionHost {
 
     /// Whether one more connection is taken. The app always gets one, so nothing else can shut it out.
     func hasRoom(for peer: PeerInfo?) -> Bool {
-        let role = role(for: peer)
+        hasRoom(for: role(for: peer))
+    }
+
+    func hasRoom(for role: ClientRole) -> Bool {
         guard role != .owner else { return true }
         let others = clients.keys.filter { roles[$0] != .owner && unproven[$0] == nil }
         if case .session = role, others.filter({ roles[$0] == role }).count >= SessionHost.maxPerSession { return false }

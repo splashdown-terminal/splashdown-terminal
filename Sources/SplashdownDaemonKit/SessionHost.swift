@@ -752,7 +752,7 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
         guard resume, let id = spec.agentSessionID, !id.isEmpty else {
             return resume && definition.resume.isEmpty == false && !definition.resume.contains("{id}") ? definition.resume : definition.launchCommand(sessionID: nil)
         }
-        return definition.resumeCommand(sessionID: id, shell: ShellKind(path: shellPath()))
+        return definition.resumeCommand(sessionID: id, shell: ShellKind(path: shellPath()), shellPath: shellPath())
     }
 
     /// Whether Gemini CLI has a saved conversation with this id (`~/.gemini/tmp/<project>/chats/session-<time>-<first 8 of the id>…`).

@@ -36,7 +36,12 @@ public struct ActionRun: Codable, Equatable, Sendable {
     }
 
     /// One go of a run: what a reason why it failed is remembered under.
-    public var attemptKey: String { "\(databaseId).\(attempt ?? 1)" }
+    public var attemptKey: String {
+        // An older gh does not count them, but each begins at a time of its own.
+        let go = attempt.map(String.init) ?? startedAt.map { "at\(Int($0.timeIntervalSince1970))" } ?? "1"
+        // Approved, the same go carries on, and may then fail for a reason of its own.
+        return "\(databaseId).\(go)" + (conclusion == "action_required" ? ".approval" : "")
+    }
 
     public var active: Bool { status != "completed" }
     /// Started on a runner, as opposed to waiting for one.
@@ -189,7 +194,7 @@ public struct RunFailure: Equatable, Sendable {
 
     /// Works out why from the run's jobs and what GitHub noted on the failed one. Steps are matched
     /// by name, so "Run tests" and "swift test" both count as tests.
-    public static func classify(run: ActionRun, jobs: [ActionJob], annotations: [String] = []) -> RunFailure {
+    public static func classify(run: ActionRun, jobs: [ActionJob], annotations: [String] = [], notesRead: Bool = true) -> RunFailure {
         let note = annotations.first { !$0.isEmpty }.map(Self.firstSentence)
         let lowered = annotations.joined(separator: " ").lowercased()
         let job = ActionJob.culprit(in: jobs)
@@ -207,7 +212,7 @@ public struct RunFailure: Equatable, Sendable {
         if let job, job.neverStarted, job.conclusion != "cancelled" || lowered.contains("runner") {
             if job.conclusion == "timed_out" && !lowered.contains("runner") { return RunFailure(kind: .timedOut, job: job.name, message: note) }
             // Said to be for something else, such as a branch that may not deploy.
-            return RunFailure(kind: note == nil || lowered.contains("runner") ? .noRunner : .notStarted, job: job.name, message: note)
+            return RunFailure(kind: lowered.contains("runner") || note == nil && notesRead ? .noRunner : .notStarted, job: job.name, message: note)
         }
         if lowered.contains("lost communication with the server") || lowered.contains("runner has received a shutdown signal") {
             return RunFailure(kind: .runnerLost, job: job?.name, message: note)
@@ -414,8 +419,8 @@ public enum Actions {
         }
         let started = Date()
         if let runs = ask(ActionRun.fields) { return runs }
-        // Refused at once, not slow: perhaps an older gh.
-        return Date().timeIntervalSince(started) < 5 ? ask(ActionRun.olderFields) : nil
+        // Refused, not out of time: perhaps an older gh.
+        return Date().timeIntervalSince(started) < timeout ? ask(ActionRun.olderFields) : nil
     }
 
     /// The page of a run, when it is one on GitHub: the address comes from outside.
@@ -445,7 +450,7 @@ public enum Actions {
                 read = false
             }
         }
-        var reason = RunFailure.classify(run: run, jobs: jobs, annotations: notes)
+        var reason = RunFailure.classify(run: run, jobs: jobs, annotations: notes, notesRead: read)
         reason.certain = read && reason.kind != .unknown
         return reason
     }

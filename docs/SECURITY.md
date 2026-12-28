@@ -43,11 +43,12 @@ pressed. That covers those settings with those values in that repository (`git-a
 a change asks again. The git buttons have the same check, which then includes submodules.
 
 - What Splashdown runs by itself to look reads a private copy of the settings, the one that was checked, so settings that change
-  afterwards are not used. Settings that include other files, are kept per worktree or turn on git's own file-system monitor are
-  read from the repository, and so they are for fetching and for the buttons.
+  afterwards are not used. Settings that you have allowed, that include other files, are kept per worktree or turn on git's own
+  file-system monitor are read from the repository, and so they are for fetching and for the buttons.
 - What Splashdown runs by itself never runs the repository's hooks and does not go into submodules, so changes
   inside a submodule's files do not count as "not committed". Fetching runs no hooks either.
-- Git writes nothing in a repository whose `.git` folder has links to folders or out of it, other than for the hooks. Checkouts made
+- Git writes nothing in a repository whose `.git` folder (or a submodule's, for the buttons) has links to folders or out of it, other
+  than for the hooks, `info/exclude` and `info/attributes`. Checkouts made
   by Android's `repo` or `git-new-workdir` are built of such links: they are shown, but not fetched, and the buttons do not work there.
 - Commit, Pull, Push and Merge do run hooks, as the same command typed in a terminal does.
 - An approval is for the setting, not for what is in the script it names.
@@ -69,7 +70,7 @@ that goes to the user's Claude account through Claude Code on every Commit with 
 
 - A click on a link to a file opens the kinds that are only looked at or edited: text, source code, pictures, sound, film, PDF and
   plain folders, as far as macOS knows them as such. Files that can run are refused, scripts (`.sh`, `.py`, `.js`) among them.
-  Every other kind is shown in Finder instead of opened, and so are web pages, SVG and playlists.
+  Every other kind is shown in Finder instead of opened, and so are web pages, XML, SVG and playlists.
 - The Inbox shows all of the command, address or request an agent asks about (for a file its name; what is written in it is shown
   in the session), above the buttons that answer (up to 20,000 characters; then it says how
   much is missing). For agents that do not report their questions the command is read off the screen, row by row; when its

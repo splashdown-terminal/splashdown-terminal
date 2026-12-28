@@ -95,7 +95,7 @@ import Testing
         }
         // Shown in Finder instead of opened.
         for name in ["a.dmg", "a.iso", "a.zip", "a.docm", "a.xlsx", "a.ics", "a.vcf", "a.eml", "a.unknownkind", "noextension", "a.ipynb",
-                     "a.html", "a.xhtml", "a.svg", "a.m3u8", "a.pls"] {
+                     "a.html", "a.xhtml", "a.svg", "a.m3u8", "a.pls", "a.xml", "a.rss", "a.asx", "a.ram"] {
             _ = decision(name)
             #expect(!UntrustedTerminalLink.opensDirectly(dir.appendingPathComponent(name)), "\(name)")
         }

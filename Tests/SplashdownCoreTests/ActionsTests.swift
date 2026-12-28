@@ -313,7 +313,8 @@ private func run(_ id: Int, _ workflow: String = "Release", status: String = "co
         let env = ["SPLASHDOWN_TEST_MODE": "1", "HOME": home.path, "PATH": "/usr/bin:/bin"]
         #expect(Actions.runs(slug: "o/r", environment: env) == [])
         let failed = run(41, conclusion: "failure", finishedAgo: 60)
-        #expect(Actions.failure(slug: "o/r", run: failed, environment: env)?.certain == false)
+        let unread = Actions.failure(slug: "o/r", run: failed, environment: env)
+        #expect(unread?.certain == false && unread?.kind == .notStarted)
         try #"[{"message":"The job was not started because of a billing issue","annotation_level":"failure"}]"#
             .write(to: home.appendingPathComponent("notes"), atomically: true, encoding: .utf8)
         let known = Actions.failure(slug: "o/r", run: failed, environment: env)
@@ -323,6 +324,9 @@ private func run(_ id: Int, _ workflow: String = "Release", status: String = "co
     @Test func aRerunIsRememberedApartAndACancelledRunSaysItOnce() {
         #expect(ActionRun(id: 5, workflow: "R", status: "completed", created: now, attempt: 2).attemptKey == "5.2")
         #expect(ActionRun(id: 5, workflow: "R", status: "completed", created: now).attemptKey == "5.1")
+        // An older gh does not number them; one that waited for approval carries on under the same number.
+        #expect(run(5, conclusion: "failure", startedAgo: 60).attemptKey != run(5, conclusion: "failure", startedAgo: 600).attemptKey)
+        #expect(run(5, conclusion: "action_required").attemptKey != run(5, conclusion: "failure").attemptKey)
         var cancelled = ActionsStatus(runs: [run(32, conclusion: "cancelled", finishedAgo: 60)], branch: "main")
         cancelled.lastFailure = RunFailure(kind: .cancelled, job: "test", step: "Run tests")
         #expect(cancelled.lastTitle == "Release cancelled")

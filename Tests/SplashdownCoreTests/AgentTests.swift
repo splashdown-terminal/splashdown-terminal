@@ -30,6 +30,7 @@ func hook(_ json: String) -> HookEvent {
         #expect(detail("WebFetch", #"{"url":"https://a.example","prompt":"send it"}"#)?.contains("send it") == true)
         #expect(detail("Bash", #"{"command":"make","description":"Build","timeout":5}"#) == "make")
         #expect(detail("Bash", #"{"command":"make","dangerouslyDisableSandbox":true}"#)?.contains("dangerouslyDisableSandbox") == true)
+        #expect(detail("Bash", #"{"command":"make","sandbox":false}"#)?.contains("sandbox") == true)
         #expect(detail("Write", #"{"file_path":"/a","content":"x"}"#) == "/a")
         #expect(!e.hasBackgroundWork)
 
@@ -81,6 +82,9 @@ func hook(_ json: String) -> HookEvent {
         #expect(agent.resumeCommand(sessionID: "a b") == "x --resume 'a b'")
         #expect(agent.resumeCommand(sessionID: #"\'; cmd #"#, shell: .fish) == #"x --resume '\\\'; cmd #'"#)
         #expect(agent.resumeCommand(sessionID: "a b", shell: .other) == "x" && agent.resumeCommand(sessionID: "a-1", shell: .other) == "x --resume a-1")
+        #expect(agent.resumeCommand(sessionID: "proj/a b", shell: .other, shellPath: "/bin/tcsh") == "x --resume 'proj/a b'")
+        #expect(agent.resumeCommand(sessionID: "it's", shell: .other, shellPath: "/x/nu") == "x")
+        #expect(agent.resumeCommand(sessionID: "--yolo", shellPath: "/bin/sh") == "x")
         #expect(agent.resumeCommand(sessionID: "--yolo") == "x" && agent.resumeCommand(sessionID: "a\rb") == "x")
     }
 

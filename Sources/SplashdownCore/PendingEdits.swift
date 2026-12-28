@@ -8,6 +8,8 @@ import Foundation
 public struct PendingEdits: Sendable {
     /// How long an unconfirmed change keeps overriding the service.
     public var window: TimeInterval
+    /// Longer for todos: when a change to the list is lost, the next one saves the list without it.
+    static let todoWindow: TimeInterval = 15
 
     var contexts: [ID: (value: WorkContext, at: Date, isNew: Bool)] = [:]
     var deletedContexts: [ID: Date] = [:]
@@ -113,7 +115,7 @@ public struct PendingEdits: Sendable {
             }
         }
         if let pending = todos {
-            if now.timeIntervalSince(pending.at) > window || PendingEdits.same(result.workspace.todos, pending.value) {
+            if now.timeIntervalSince(pending.at) > PendingEdits.todoWindow || PendingEdits.same(result.workspace.todos, pending.value) {
                 todos = nil
             } else {
                 result.workspace.todos = pending.value

@@ -72,7 +72,7 @@ public struct HookEvent: Equatable, Sendable {
         ]
         if let expected = known[tool] {
             // Anything else it was given (a command to be run outside the sandbox) is shown after it.
-            let rest = input.filter { !expected.contains($0.key) && ($0.value as? Bool) != false }
+            let rest = input.filter { !expected.contains($0.key) }
             let main = (input["command"] ?? input["file_path"] ?? input["notebook_path"]) as? String ?? ""
             if !main.isEmpty { return TextUtil.showingHidden(main) + (rest.isEmpty ? "" : "  " + json(rest)) }
         }
@@ -307,7 +307,7 @@ public struct AgentTracker: Codable, Equatable, Sendable {
         if state == .waiting, pending != nil {
             let options = AgentTracker.parseOptions(tail)
             if !options.isEmpty { pending?.options = options }
-            if let command = AgentTracker.commandLine(tail), detailFromScreen || pending?.detail.isEmpty == true || pending?.detail.lowercased() == "permission needs input" {
+            if pending?.kind == .permission, let command = AgentTracker.commandLine(tail), detailFromScreen || pending?.detail.isEmpty == true || pending?.detail.lowercased() == "permission needs input" {
                 pending?.detail = command
                 detailFromScreen = true
             }
@@ -532,16 +532,22 @@ public struct AgentTracker: Codable, Equatable, Sendable {
         let first = question.flatMap { q in lines[q...].firstIndex { $0.hasPrefix("$ ") } }
         guard let start = first ?? lines.lastIndex(where: { $0.hasPrefix("$ ") }) else { return nil }
         // The last row that begins the choices, for the same reason.
-        let choices = lines.indices.last { index in
-            let line = lines[index]
-            return line.range(of: #"^[❯>›●]?\s*1\.\s"#, options: .regularExpression) != nil || rows[index].contains("⇆ select")
-                || line.hasPrefix("❯ ") || line.hasPrefix("› ")
+        func number(_ index: Int) -> Int? {
+            lines[index].range(of: #"^[❯>›●]?\s*\d\.\s"#, options: .regularExpression).flatMap { range in
+                lines[index][range].first { $0.isNumber }?.wholeNumberValue
+            }
         }
+        let pointer = lines.lastIndex { $0.hasPrefix("❯ ") || $0.hasPrefix("› ") }
+        // The pointer can be on any of numbered choices; they begin at the 1.
+        let numbered = pointer == nil || number(pointer!) != nil ? lines.indices.last { number($0) == 1 } : nil
+        let choices = rows.lastIndex { $0.contains("⇆ select") } ?? numbered ?? pointer
         let end = choices.flatMap { $0 > start ? $0 : nil } ?? lines.count
         let command = ([String(lines[start].dropFirst(2))] + lines[(start + 1)..<end])
             .map { TextUtil.oneLine(TextUtil.showingHidden($0), limit: .max) }.filter { !$0.isEmpty }.joined(separator: "\n")
         guard !command.isEmpty else { return nil }
-        return (first == nil ? "(The beginning may not be shown here: read it in the session before you answer)\n" : "") + TextUtil.whole(command)
+        // A command can hold the words of a question itself; then one above it began it.
+        let above = question.map { q in lines[..<q].contains { $0.hasPrefix("$ ") } } ?? true
+        return (first == nil || above ? "(The beginning may not be shown here: read it in the session before you answer)\n" : "") + TextUtil.whole(command)
     }
 
     /// Choices picked with the arrow keys, where a pointer marks the current one:
