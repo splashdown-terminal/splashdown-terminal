@@ -96,6 +96,39 @@ private func run(_ id: Int, _ workflow: String = "Release", status: String = "co
         #expect(Actions.slug(remoteURL: "ssh://git@github.com/o/r.git") == "o/r")
         #expect(Actions.slug(remoteURL: "https://gitlab.com/o/r.git") == nil)
         #expect(Actions.slug(remoteURL: "/tmp/origin.git") == nil)
+        #expect(Actions.slug(remoteURL: "https://github.com/o/.github") == "o/.github")
+        // What gh would take for another host, another path or an option.
+        for name in ["git@other.invalid:o/r", "../user", "o/..", "o/r?x=1", "-x/y", "o/r#z", "o/r x", "o/r\nx"] {
+            #expect(Actions.slug(remoteURL: "https://github.com/" + name) == nil, "\(name)")
+        }
+    }
+
+    @Test func onlyPagesOnGitHubAreOpened() {
+        #expect(Actions.page("https://github.com/o/r/actions/runs/1") != nil)
+        for link in [nil, "", "file:///Applications/Calculator.app", "http://github.com/o/r", "https://github.com.other.invalid/", "https://x@github.com/", "ssh://github.com/"] {
+            #expect(Actions.page(link) == nil, "\(link ?? "nil")")
+        }
+    }
+
+    @Test func aForksPullRequestDoesNotStandInForMain() {
+        var fork = run(2, conclusion: "action_required", finishedAgo: 10)
+        fork.event = "pull_request"
+        #expect(ActionsStatus(runs: [fork, run(1, conclusion: "success", finishedAgo: 600)], branch: "main").outcome == .passed)
+        fork.headBranch = "feature"
+        #expect(ActionsStatus(runs: [fork], branch: "feature").last?.databaseId == 2)
+    }
+
+    @Test func textFromGitHubIsMadeFitToShow() throws {
+        let nasty = "Re\\u202Elease\\u001b[31m\\n" + String(repeating: "x", count: 5000)
+        let runs = try #require(ActionRun.decode("""
+        [{"conclusion":"failure","createdAt":"2026-11-22T15:47:00Z","databaseId":1,"displayTitle":"\(nasty)","headBranch":"\(nasty)","startedAt":"2026-11-22T15:47:00Z",\
+        "status":"completed","updatedAt":"2026-11-22T15:47:01Z","url":"https://github.com/o/r/actions/runs/1","workflowName":"\(nasty)"}]
+        """))
+        let jobs = try #require(ActionJob.decode("{\"jobs\":[{\"databaseId\":1,\"name\":\"\(nasty)\",\"conclusion\":\"failure\",\"steps\":[{\"name\":\"\(nasty)\",\"conclusion\":\"failure\"}]}]}"))
+        let reason = RunFailure.classify(run: runs[0], jobs: jobs, annotations: ["a\u{202E}b\u{1b}c" + String(repeating: "y", count: 500)])
+        for text in [runs[0].workflowName, runs[0].displayTitle, runs[0].headBranch, reason.short, reason.message ?? ""] {
+            #expect(text.count <= 210 && !text.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x202E }, "\(text)")
+        }
     }
 }
 
@@ -244,6 +277,47 @@ private func run(_ id: Int, _ workflow: String = "Release", status: String = "co
         let reason = RunFailure.classify(run: run(31, conclusion: "failure", finishedAgo: 60), jobs: jobs,
                                          annotations: ["BillingTests.swift:12: XCTAssertEqual failed"])
         #expect(reason.kind == .tests)
+    }
+
+    @Test func whatStoppedAJobIsNotMistakenForSomethingElse() {
+        func reason(_ job: ActionJob, _ notes: [String] = [], _ conclusion: String = "failure") -> RunFailure {
+            RunFailure.classify(run: run(40, conclusion: conclusion, finishedAgo: 60), jobs: [job], annotations: notes)
+        }
+        let protected = reason(job(1, "release", "failure", steps: []), ["Branch \"x\" is not allowed to deploy to release due to environment protection rules."])
+        #expect(protected.kind == .notStarted && protected.explanation.contains("not allowed to deploy"))
+        #expect(reason(job(1, "test", "failure", steps: [("Run tests", "failure")]), ["LimitTests.swift:3: spending limit was not applied"]).kind == .tests)
+        #expect(reason(job(1, "test", "failure"), ["The self-hosted runner: mac1 lost communication with the server."]).kind == .runnerLost)
+        #expect(reason(job(1, "test", "stale"), [], "stale").kind == .cancelled)
+        for step in ["Sign in to Docker Hub", "Install test dependencies", "Upload build artifact", "Set up job"] {
+            #expect(RunFailure.kind(ofStep: step) == .step, "\(step)")
+        }
+        #expect(RunFailure.kind(ofStep: "Sign the app") == .signing)
+    }
+
+    /// A stand-in gh: an old one that does not know a field, and one whose notes cannot be read.
+    @Test func anOlderGhStillAnswersAndUnreadNotesAreAskedForAgain() throws {
+        let home = tempDir("gh")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let bin = home.appendingPathComponent(".local/bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        try #"""
+        #!/bin/sh
+        case "$*" in
+          *attempt*) exit 1 ;;
+          "run list"*) echo '[]' ;;
+          "run view"*) echo '{"jobs":[{"databaseId":7,"name":"test","conclusion":"failure","steps":[]}]}' ;;
+          *) [ -f "$HOME/notes" ] && cat "$HOME/notes" ;;
+        esac
+        """#.write(to: bin.appendingPathComponent("gh"), atomically: true, encoding: .utf8)
+        chmod(bin.appendingPathComponent("gh").path, 0o755)
+        let env = ["SPLASHDOWN_TEST_MODE": "1", "HOME": home.path, "PATH": "/usr/bin:/bin"]
+        #expect(Actions.runs(slug: "o/r", environment: env) == [])
+        let failed = run(41, conclusion: "failure", finishedAgo: 60)
+        #expect(Actions.failure(slug: "o/r", run: failed, environment: env)?.certain == false)
+        try #"[{"message":"The job was not started because of a billing issue","annotation_level":"failure"}]"#
+            .write(to: home.appendingPathComponent("notes"), atomically: true, encoding: .utf8)
+        let known = Actions.failure(slug: "o/r", run: failed, environment: env)
+        #expect(known?.certain == true && known?.kind == .billing)
     }
 
     @Test func aRerunIsRememberedApartAndACancelledRunSaysItOnce() {

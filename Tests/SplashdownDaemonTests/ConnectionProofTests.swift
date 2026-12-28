@@ -197,6 +197,70 @@ import Testing
         }
     }
 
+    /// A Mac too busy for the app to answer in time must not lock it out until it is started again.
+    @Test func anAppThatAnswersLateIsAskedToConnectAgain() async throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        let peer = PeerInfo(pid: 999_994, executable: place.app, lineage: [999_994], sid: 999_994, claimedSession: nil, signatureAccepted: true, version: 3)
+        let probe = Harness.Probe()
+        nonisolated(unsafe) var ended = 0
+        let question: String = place.host.queue.sync {
+            place.host.proofTime = 0.1
+            place.host.hangUp = { _ in ended += 1 }
+            place.host.addClient(probe, peer: peer)
+            return place.host.unproven[ObjectIdentifier(probe)]?.question ?? ""
+        }
+        try await Task.sleep(nanoseconds: UInt64(0.5e9))
+        place.host.queue.sync {
+            let key = ObjectIdentifier(probe)
+            #expect(place.host.unproven[key] == nil && place.host.roles[key] == .tool)
+            func answer(_ text: String, heard: PeerInfo.Identity) {
+                place.host.speaker[key] = heard
+                place.host.handle(Frame.message(ClientMessage.proof(text)), from: probe)
+            }
+            answer("guess", heard: peer.identity)
+            answer(question, heard: .init(pid: 4, version: 1))
+            #expect(ended == 0)
+            answer(question, heard: peer.identity)
+            #expect(ended == 1)
+            #expect(place.host.roles[key] == .tool) // trusted only over a new connection
+            place.host.removeClient(probe)
+        }
+    }
+
+    @Test func programsCannotUseUpTheConnections() async throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        let other = PeerInfo(pid: 999_993, executable: "/usr/bin/python3", lineage: [999_993], sid: 999_993, claimedSession: nil, signatureAccepted: true)
+        let app = PeerInfo(pid: 999_992, executable: place.app, lineage: [999_992], sid: 999_992, claimedSession: nil, signatureAccepted: true)
+        var probes: [Harness.Probe] = []
+        place.host.queue.sync {
+            for _ in 0..<SessionHost.maxOthers {
+                #expect(place.host.hasRoom(for: other))
+                probes.append(Harness.Probe())
+                place.host.addClient(probes.last!, peer: other)
+            }
+            #expect(!place.host.hasRoom(for: other))
+            #expect(place.host.hasRoom(for: app))
+            place.host.removeClient(probes[0])
+            #expect(place.host.hasRoom(for: other))
+            for probe in probes { place.host.removeClient(probe) }
+        }
+    }
+
+    /// The team's other programs are not Splashdown, and what the requirement says has to be readable by macOS.
+    @Test func eachProgramIsRecognisedByItsOwnIdentifier() throws {
+        for (program, identifier) in [("Splashdown", "io.github.splashdown-terminal.splashdown"), ("splashdownctl", "splashdownctl")] {
+            let text = CodeIdentity.requirement(team: "ABCDE12345", program: program)
+            #expect(text.hasSuffix("identifier \"\(identifier)\""))
+            #expect(UpdaterTests.run(["/usr/bin/csreq", "-r=" + text, "-t"]).status == 0)
+        }
+        #expect(!CodeIdentity.requirement(team: "ABCDE12345", program: "other").contains("identifier"))
+        // The identifiers are those the build gives.
+        let script = try String(contentsOf: UpdaterTests.root.appendingPathComponent("scripts/build-app.sh"), encoding: .utf8)
+        #expect(script.contains("io.github.splashdown-terminal.splashdown"))
+    }
+
     @Test func onlyTheInstalledCommandLineToolReplacesTheService() async throws {
         let place = try Place()
         defer { place.cleanup() }

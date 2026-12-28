@@ -241,6 +241,13 @@ public final class DaemonServer {
         signal(SIGPIPE, SIG_IGN)
         listenFD = fd
         host.listenFD = fd
+        host.hangUp = { [weak self] client in
+            // Not from within the handling of what was just read.
+            self?.host.queue.async {
+                guard let self, let client = client as? SocketClient, self.clients[client.fd] === client else { return }
+                self.drop(client)
+            }
+        }
         try? AtomicFile.write("\(getpid())\n", to: host.paths.pidFile)
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: host.queue)
         source.setEventHandler { [weak self] in self?.accept() }
@@ -271,11 +278,16 @@ public final class DaemonServer {
         _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         var one: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
-        let client = SocketClient(fd: fd)
-        clients[fd] = client
         // Who connected decides what it may do. A process that has already ended cannot be identified.
         let peer = PeerInfo.of(socket: fd) ?? PeerInfo(pid: -1, executable: nil, lineage: [], sid: -1, claimedSession: nil,
                                                       signatureAccepted: false)
+        guard host.hasRoom(for: peer) else {
+            SessionHost.note("too many connections from \(host.role(for: peer).label) (pid \(peer.pid)); refused one")
+            close(fd)
+            return
+        }
+        let client = SocketClient(fd: fd)
+        clients[fd] = client
         host.addClient(client, peer: peer)
         client.onOverflow = { [weak self, weak client] in
             self?.host.queue.async {

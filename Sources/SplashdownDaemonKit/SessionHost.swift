@@ -109,6 +109,10 @@ public final class SessionHost {
     public let paths: SplashdownPaths
     /// How long the app may take to prove itself. It answers at once, off its main thread, but the Mac may be very busy.
     var proofTime: TimeInterval = 15
+    /// Questions not answered in time, by client; see `answeredLate`.
+    var overdue: [ObjectIdentifier: String] = [:]
+    /// Ends a client's connection (set by the server).
+    var hangUp: ((HostClient) -> Void)?
     /// See `SessionHost.trustedParent(paths:)`.
     let trustedParent: pid_t?
     public let queue = DispatchQueue(label: "io.github.splashdown-terminal.splashdown.host")
@@ -361,6 +365,7 @@ public final class SessionHost {
         roles[key] = nil
         peers[key] = nil
         unproven[key] = nil
+        overdue[key] = nil
         speaker[key] = nil
         takesChanges[key] = nil
         for (_, session) in live { session.subscribers[key] = nil }
@@ -613,8 +618,8 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
             // Returns only when the replacement could not be started; this service then carries on.
             let problem = handOff(to: ctlPath)
             client.deliver(.message(ServerMessage.error("Could not hand over to \(ctlPath): \(problem)")))
-        case .proof:
-            break // nothing was asked, or it came too late
+        case .proof(let answer):
+            answeredLate(answer, on: client) // or nothing was asked
         case .ping(let request):
             client.deliver(.message(ServerMessage.pong(request: request)))
         case .workflowDays(let request):
@@ -814,7 +819,9 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
     func isForeign(_ conversation: String?, in session: LiveSession) -> Bool {
         guard let conversation, !conversation.isEmpty, conversation != session.liveConversation else { return false }
         if session.foreignConversations.contains(conversation) { return true }
-        let front = session.foregroundPID
+        // Asked now: what the last periodic look saw may be the shell that started this Claude.
+        let current = session.master >= 0 ? splashdown_pty_foreground_pgrp(session.master) : 0
+        let front = current > 0 ? current : session.foregroundPID
         guard front > 0 else { return false }
         func record(_ name: String) -> (pid: pid_t, conversation: String)? {
             guard let data = FileManager.default.contents(atPath: "\(claudeHome)/sessions/\(name)"),

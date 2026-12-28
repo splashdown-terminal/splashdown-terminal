@@ -14,10 +14,12 @@ public struct PendingEdits: Sendable {
     var sessions: [ID: (value: SessionSpec, at: Date, isNew: Bool)] = [:]
     var deleted: [ID: Date] = [:]
     var activeContext: (id: ID, at: Date)?
+    /// The whole list, which is also how it is sent.
+    var todos: (value: [TodoItem], at: Date)?
 
     public init(window: TimeInterval = 1.0) { self.window = window }
 
-    public var isEmpty: Bool { contexts.isEmpty && sessions.isEmpty && deleted.isEmpty && deletedContexts.isEmpty && activeContext == nil }
+    public var isEmpty: Bool { contexts.isEmpty && sessions.isEmpty && deleted.isEmpty && deletedContexts.isEmpty && activeContext == nil && todos == nil }
 
     /// `isNew` marks a context the window just created; an edit to a context the service no longer has is dropped.
     public mutating func note(context: WorkContext, isNew: Bool = false, now: Date = Date()) {
@@ -44,6 +46,10 @@ public struct PendingEdits: Sendable {
         deleted[id] = now
         sessions[id] = nil
     }
+
+    /// Without this, a snapshot sent before the service heard of a new todo took it off the list again, and
+    /// the next change to the list, made from what was shown, then deleted it for good.
+    public mutating func note(todos: [TodoItem], now: Date = Date()) { self.todos = (todos, now) }
 
     public mutating func note(activeContext id: ID, now: Date = Date()) { activeContext = (id, now) }
 
@@ -106,6 +112,13 @@ public struct PendingEdits: Sendable {
                 contexts[id] = nil // the service deleted it; our edit dies with it
             }
         }
+        if let pending = todos {
+            if now.timeIntervalSince(pending.at) > window || PendingEdits.same(result.workspace.todos, pending.value) {
+                todos = nil
+            } else {
+                result.workspace.todos = pending.value
+            }
+        }
         if let pending = activeContext {
             if now.timeIntervalSince(pending.at) > window || result.workspace.activeContextID == pending.id {
                 activeContext = nil
@@ -114,5 +127,18 @@ public struct PendingEdits: Sendable {
             }
         }
         return result
+    }
+
+    /// Dates come back from the service rounded, so they do not tell one list from another.
+    private static func same(_ a: [TodoItem], _ b: [TodoItem]) -> Bool {
+        func bare(_ items: [TodoItem]) -> [TodoItem] {
+            items.map { item in
+                var item = item
+                item.createdAt = .distantPast
+                if item.completedAt != nil { item.completedAt = .distantPast }
+                return item
+            }
+        }
+        return bare(a) == bare(b)
     }
 }

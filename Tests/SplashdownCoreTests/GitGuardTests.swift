@@ -269,6 +269,57 @@ import Testing
         #expect(place.question() == nil)
     }
 
+    /// What was checked is what git goes by, also when the settings change before it has read them.
+    @Test func settingsThatChangeAfterTheCheckAreNotRead() throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        let worktree = place.dir.path + "/tree"
+        Repos.git(["worktree", "add", "-q", "-b", "side", worktree], in: place.repo)
+        for root in [place.repo, worktree] {
+            Repos.git(["config", "--unset", "core.fsmonitor"], in: place.repo)
+            try? FileManager.default.removeItem(atPath: place.mark)
+            let checked = GitGuard.look(root)
+            #expect(checked.verdict == .clear)
+            let frozen = try #require(checked.frozen)
+            #expect(frozen.isWhole)
+            Repos.git(["config", "core.fsmonitor", place.trap], in: place.repo)
+            let seen = Repos.run(GitGuard.unasked + ["status", "--porcelain=v2", "--branch"], in: root, frozen: frozen)
+            #expect(seen.code == 0 && seen.out.contains("# branch.head " + (root == worktree ? "side" : "main")))
+            #expect(root == worktree || seen.out.contains("# branch.upstream origin/main"))
+            #expect(!place.ran)
+            // The setting is one git acts on: with the repository's own file it does.
+            _ = Repos.run(GitGuard.unasked + ["status"], in: root)
+            #expect(place.ran)
+            #expect(GitGuard.look(root).verdict != .clear)
+        }
+    }
+
+    /// The copy shows the same as the repository itself.
+    @Test func lookingThroughTheCopyShowsTheSame() throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        Repos.git(["pack-refs", "--all"], in: place.repo)
+        Repos.git(["remote", "set-head", "origin", "main"], in: place.repo)
+        Repos.git(["checkout", "-qb", "feature"], in: place.repo)
+        place.write("two\n", "a.txt")
+        Repos.git(["commit", "-qam", "Two"], in: place.repo)
+        place.write("ignored\n", "x.tmp")
+        place.write("*.tmp\n", ".git/info/exclude")
+        place.write("new\n", "b.txt")
+        let frozen = try #require(GitGuard.look(place.repo).frozen)
+        for command in [["status", "--porcelain=v2", "--branch"], ["rev-list", "--count", "HEAD", "--not", "--remotes"], ["remote"],
+                        ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], ["show-ref"], ["ls-tree", "-r", "HEAD"],
+                        ["remote", "get-url", "origin"], ["merge-tree", "--write-tree", "--name-only", "HEAD", "origin/main"], ["rev-parse", "HEAD"]] {
+            let own = Repos.run(GitGuard.unasked + command, in: place.repo), copy = Repos.run(GitGuard.unasked + command, in: place.repo, frozen: frozen)
+            #expect(own.code == copy.code && own.out == copy.out && !own.out.isEmpty, "\(command)")
+        }
+        // Settings kept in other files are read where they are.
+        Repos.git(["config", "extensions.worktreeConfig", "true"], in: place.repo)
+        #expect(GitGuard.look(place.repo).verdict == .clear && GitGuard.look(place.repo).frozen == nil)
+        #expect(Repos.status(of: place.repo)?.branch == "feature")
+        #expect(!GitGuard.harmless("core.symlinks", "./x", root: place.repo) && GitGuard.harmless("core.symlinks", "false", root: place.repo))
+    }
+
     /// Looking whether the remote's changes would conflict goes into submodules, which only a button checks.
     @Test func lookingForConflictsStartsNothingInASubmodule() throws {
         let place = try Place()

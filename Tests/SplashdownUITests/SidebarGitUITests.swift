@@ -168,6 +168,34 @@ esac
         #expect(!FileManager.default.fileExists(atPath: mark))
     }
 
+    /// The question a button found (here about a submodule) goes when what it is about is gone.
+    @Test func aQuestionAButtonAskedGoesWithItsSetting() async throws {
+        let app = try await AppDriver.start()
+        defer { app.cleanup() }
+        let (remote, proj) = try prepare(app)
+        try "one\n".write(to: proj.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
+        git("add", "-A", in: proj)
+        git("commit", "-m", "Start", in: proj)
+        git("push", "-u", "origin", "main", in: proj)
+        let inner = proj.appendingPathComponent("lib")
+        clone(remote, to: inner)
+        git("checkout", "-B", "main", "origin/main", in: inner)
+        git("add", "lib", in: proj)
+        git("commit", "-m", "Lib", in: proj)
+        git("config", "core.fsmonitor", "/usr/bin/false", in: inner)
+        try "two\n".write(to: proj.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
+        _ = await app.newShell()
+        app.command("cd ~/proj")
+        await app.wait("listed") { repos(app) == ["proj main changed:1 ahead:1 behind:0 conflicts:false"] }
+        #expect(question(app).isEmpty)
+        await app.click("repos.commit") { question(app).contains("lib: core.fsmonitor") }
+        await app.click("repos.refresh")
+        try await Task.sleep(nanoseconds: 500_000_000)
+        #expect(question(app).contains("lib: core.fsmonitor")) // still true, so still asked
+        git("config", "--unset", "core.fsmonitor", in: inner)
+        await app.click("repos.refresh") { question(app).isEmpty }
+    }
+
     @Test func widthsAreDraggedAndRowsShowWhatASessionWaitsFor() async throws {
         let app = try await AppDriver.start()
         defer { app.cleanup() }

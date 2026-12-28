@@ -21,7 +21,7 @@ public struct TranscriptScanner: Sendable {
     /// The name the conversation was last given with /rename.
     public private(set) var customTitle: String?
     var offset: UInt64 = 0
-    var partial = Data()
+    var buffer = LineBuffer()
     /// A response is written once per content block, each time with the same usage; count it once.
     var seen: [String: Counts] = [:]
     /// Skill uses already counted, by the id of their tool call or prompt.
@@ -72,7 +72,7 @@ public struct TranscriptScanner: Sendable {
             self = TranscriptScanner(countsSkills: countsSkills)
             windowStart = window
         }
-        guard size > offset else { return false }
+        guard size > offset, size <= LineBuffer.largestFile else { return false }
         try? handle.seek(toOffset: offset)
         var changed = false
         while true {
@@ -94,25 +94,8 @@ public struct TranscriptScanner: Sendable {
     /// Feeds raw bytes; complete lines are counted, a trailing partial line waits for the rest.
     @discardableResult
     public mutating func ingest(_ data: Data) -> Bool {
-        partial.append(data)
-        // memchr over the raw bytes: Data's own firstIndex(of:) goes through its storage for every byte,
-        // which made it most of the time spent reading a week of transcripts.
-        let first = partial.startIndex
-        var lines: [Range<Int>] = []
-        var rest = 0
-        partial.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
-            guard let base = raw.baseAddress else { return }
-            var start = 0
-            while start < raw.count, let hit = memchr(base + start, 0x0a, raw.count - start) {
-                let end = UnsafeRawPointer(hit) - base
-                lines.append(start..<end)
-                start = end + 1
-            }
-            rest = start
-        }
         var changed = false
-        for range in lines where line(partial[(first + range.lowerBound)..<(first + range.upperBound)]) { changed = true }
-        partial = Data(partial[(first + rest)...])
+        for text in buffer.lines(adding: data) where line(text) { changed = true }
         return changed
     }
 

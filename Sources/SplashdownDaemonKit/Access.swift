@@ -63,7 +63,7 @@ public struct PeerInfo: Equatable, Sendable {
         // it by pid alone was about the same one.
         return PeerInfo(pid: pid, executable: executable, lineage: ProcInfo.lineage(pid), sid: getsid(pid),
                         claimedSession: ProcInfo.environment(pid)["SPLASHDOWN_SESSION_ID"],
-                        signatureAccepted: CodeIdentity.accepts(auditToken: token),
+                        signatureAccepted: CodeIdentity.accepts(auditToken: token, program: executable.map { ($0 as NSString).lastPathComponent }),
                         version: audit_token_to_pidversion(token), socketStandardIO: ProcInfo.hasSocketStandardIO(pid))
     }
 }
@@ -191,7 +191,30 @@ extension SessionHost {
         queue.asyncAfter(deadline: .now() + proofTime) { [weak self, weak client] in
             guard let self, let client, self.unproven[ObjectIdentifier(client)]?.question == question else { return }
             self.settle(client, as: .tool)
+            self.overdue[ObjectIdentifier(client)] = question
         }
+    }
+
+    /// The right answer after the time was up: the app was only slow (a very busy Mac). What it asked for
+    /// has been refused by then, so the connection is ended and the app makes a new one, with a new question.
+    func answeredLate(_ answer: String, on client: HostClient) {
+        let key = ObjectIdentifier(client)
+        guard overdue[key] == answer, let peer = peers[key], speaker[key] == peer.identity else { return }
+        overdue[key] = nil
+        SessionHost.note("the app answered late; it is asked to connect again")
+        hangUp?(client)
+    }
+
+    /// Connections programs other than the app may have open at once: in one session, and in all.
+    static let maxPerSession = 48, maxOthers = 160
+
+    /// Whether one more connection is taken. The app always gets one, so nothing else can shut it out.
+    func hasRoom(for peer: PeerInfo?) -> Bool {
+        let role = role(for: peer)
+        guard role != .owner else { return true }
+        let others = clients.keys.filter { roles[$0] != .owner && unproven[$0] == nil }
+        if case .session = role, others.filter({ roles[$0] == role }).count >= SessionHost.maxPerSession { return false }
+        return others.count < SessionHost.maxOthers
     }
 
     /// Who was last heard on the client's connection, told right after each read and before what was
@@ -234,6 +257,7 @@ extension SessionHost {
 
     private func settle(_ client: HostClient, as role: ClientRole) {
         let key = ObjectIdentifier(client)
+        overdue[key] = nil
         let held = unproven.removeValue(forKey: key)?.held ?? []
         roles[key] = role
         for frame in held { handle(frame, from: client) }
@@ -254,9 +278,17 @@ enum CodeIdentity {
         return dict[kSecCodeInfoTeamIdentifier as String] as? String
     }()
 
+    /// What the two programs are signed as (scripts/build-app.sh).
+    static let identifiers = ["Splashdown": "io.github.splashdown-terminal.splashdown", "splashdownctl": "splashdownctl"]
+
+    static func requirement(team: String, program: String?) -> String {
+        let signer = "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\""
+        return signer + (program.flatMap { identifiers[$0] }.map { " and identifier \"\($0)\"" } ?? "")
+    }
+
     /// True when the process holds a valid signature and, once this service is signed with a
-    /// Developer ID, one from the same team.
-    static func accepts(auditToken: audit_token_t) -> Bool {
+    /// Developer ID, one from the same team and for that very program.
+    static func accepts(auditToken: audit_token_t, program: String?) -> Bool {
         var token = auditToken
         let data = withUnsafeBytes(of: &token) { Data($0) }
         var code: SecCode?
@@ -264,8 +296,7 @@ enum CodeIdentity {
         guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &code) == errSecSuccess, let code else { return false }
         var requirement: SecRequirement?
         if let team = ownTeam {
-            let text = "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\""
-            guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess else { return false }
+            guard SecRequirementCreateWithString(self.requirement(team: team, program: program) as CFString, [], &requirement) == errSecSuccess else { return false }
         }
         return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
     }

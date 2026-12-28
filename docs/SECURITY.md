@@ -9,7 +9,7 @@ other end (`LOCAL_PEERTOKEN`). See `Sources/SplashdownDaemonKit/Access.swift`.
 
 | Role | Who | May |
 |---|---|---|
-| owner | The `Splashdown` program in the same folder as the service's own program, with a valid signature (from the same Developer ID team once releases are signed), outside every session, that has **proven** it (below). Also this process itself, and the service's parent when the Splashdown folder is not the user's own (tests). | everything |
+| owner | The `Splashdown` program in the same folder as the service's own program, with a valid signature (once the service is signed with a Developer ID: from the same team, and as that very program), outside every session, that has **proven** it (below). Also this process itself, and the service's parent when the Splashdown folder is not the user's own (tests). | everything |
 | session(id) | Any descendant of the program a session started, or a process in its terminal session. Neither can be claimed: a process cannot choose its parent or join another session. | hooks, status line, notifications and secrets **for that session only**; hello, ping |
 | tool | A live program outside every session (`splashdownctl` in another terminal, a script) | list, create **new** sessions (which run **without the context's secrets**), notify, stop. `splashdownctl reload`: only the signed `splashdownctl` in the same folder as the service's own program, and only to itself |
 | restricted | A process that ended before it could be looked at, that says it came from a session (`SPLASHDOWN_SESSION_ID` in its environment) but is no longer under it, or whose connection another program took over | hello, ping, notifications without a session |
@@ -27,7 +27,11 @@ same program (pid and pid version) as the one looked at. After that the service 
 read: when another process uses the connection, it may only report from then on. Splashdown answers
 only on connections it opened itself, does not pass them on to programs it starts, and drops
 standard input, output and error that are sockets. An app from before this has no answer and is treated as a *tool*:
-after an update made outside the app, quit the window and open it again.
+after an update made outside the app, quit the window and open it again. An app that answers after the time is up (15 seconds)
+is disconnected and connects again, with a new question.
+
+**Number of connections.** Programs other than the app may have 160 connections open at once, 48 of them from one session.
+The app always gets one.
 
 ## Git in folders you visit
 
@@ -38,6 +42,9 @@ also a setting the list does not know, is shown in the git section and nothing r
 pressed. That covers those settings with those values in that repository (`git-allowed.json` holds fingerprints of them);
 a change asks again. The git buttons have the same check, which then includes submodules.
 
+- What Splashdown runs by itself to look reads a private copy of the settings, the one that was checked, so settings that change
+  afterwards are not used. Settings that include other files, are kept per worktree or turn on git's own file-system monitor are
+  read from the repository, and so they are for fetching and for the buttons.
 - What Splashdown runs by itself never runs the repository's hooks and does not go into submodules, so changes
   inside a submodule's files do not count as "not committed". Fetching runs no hooks either.
 - Git writes nothing in a repository whose `.git` folder has links that lead out of it, other than for the hooks.
@@ -62,7 +69,10 @@ that goes to the user's Claude account through Claude Code on every Commit with 
 - A click on a link to a file opens text, source code, pictures, sound, film, PDF and plain folders. Files that can run
   something are refused, and every other kind is shown in Finder instead of opened.
 - The Inbox shows all of what an agent asks to do, above the buttons that answer (up to 20,000 characters; then it says how
-  much is missing).
+  much is missing). For agents that do not report their questions the command is read off the screen, row by row; when its
+  beginning may be above what is read, the Inbox says so.
+- Names and messages from GitHub are shown on one line, shortened and without invisible characters, and a click on a run opens only
+  `https://github.com`.
 
 ## The automation socket
 

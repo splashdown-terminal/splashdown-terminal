@@ -180,6 +180,8 @@ final class AutomationRegistry {
     /// so each keeps its own entry and the most recently laid out one wins.
     private var entries: [String: [UUID: (frame: CGRect, window: String, stamp: Int)]] = [:]
     private var counter = 0
+    /// Views that said they went away. One that comes back in the same place is not laid out again, so it says so itself.
+    private var gone: [UUID: (id: String, frame: CGRect, window: String)] = [:]
     /// What a view last drew, by name, so a test can tell a view that was not drawn again.
     private(set) var drawn: [String: [String: String]] = [:]
     /// How many times views were drawn in all.
@@ -191,13 +193,24 @@ final class AutomationRegistry {
     }
 
     func set(_ id: String, owner: UUID, frame: CGRect, window: String) {
+        guard enabled else { return }
         counter += 1
+        gone[owner] = nil
         entries[id, default: [:]][owner] = (frame, window, counter)
     }
 
     func remove(_ id: String, owner: UUID) {
+        if let entry = entries[id]?[owner] {
+            if gone.count > 2_000 { gone.removeAll() }
+            gone[owner] = (id, entry.frame, entry.window)
+        }
         entries[id]?[owner] = nil
         if entries[id]?.isEmpty == true { entries[id] = nil }
+    }
+
+    func cameBack(_ id: String, owner: UUID) {
+        guard let old = gone.removeValue(forKey: owner), old.id == id else { return }
+        set(id, owner: owner, frame: old.frame, window: old.window)
     }
 
     var frames: [String: (frame: CGRect, window: String)] {
@@ -228,6 +241,7 @@ private struct AutoID: ViewModifier {
                 AutomationRegistry.shared.set(id, owner: owner, frame: geo.frame(in: .global), window: window)
                 return Color.clear
             })
+            .onAppear { AutomationRegistry.shared.cameBack(id, owner: owner) }
             .onDisappear { AutomationRegistry.shared.remove(id, owner: owner) }
     }
 }
@@ -359,6 +373,13 @@ enum TooltipDelayControl {
     /// The Mac's own delay in milliseconds, for Settings to show.
     static var systemMilliseconds: Int { Int(((systemSeconds ?? current ?? 1.5) * 1000).rounded()) }
 
+    /// The manager's method, only while it takes exactly the arguments it is called with here.
+    private static func method(_ selector: Selector, taking types: [String]) -> IMP? {
+        guard let manager, let found = class_getInstanceMethod(type(of: manager), selector), let encoding = method_getTypeEncoding(found),
+              types.contains(String(cString: encoding)) else { return nil }
+        return method_getImplementation(found)
+    }
+
     static func set(_ choice: TooltipDelay) {
         // What the Mac uses is asked once, before anything here changes it.
         if systemSeconds == nil { systemSeconds = current }
@@ -372,7 +393,7 @@ enum TooltipDelayControl {
             defaults.setVolatileDomain(registered, forName: UserDefaults.registrationDomain)
         }
         let selector = NSSelectorFromString("setInitialToolTipDelay:")
-        guard let manager, manager.responds(to: selector), let method = class_getMethodImplementation(type(of: manager), selector) else { return }
+        guard let manager, let method = method(selector, taking: ["v24@0:8d16"]) else { return }
         typealias Setter = @convention(c) (AnyObject, Selector, Double) -> Void
         unsafeBitCast(method, to: Setter.self)(manager, selector, seconds)
     }
@@ -381,7 +402,7 @@ enum TooltipDelayControl {
     /// it cannot be asked. For tests: it says whether the setting really took.
     static var current: Double? {
         let selector = NSSelectorFromString("_getDisplayDelay:inQuickMode:forView:")
-        guard let manager, manager.responds(to: selector), let method = class_getMethodImplementation(type(of: manager), selector) else { return nil }
+        guard let manager, let method = method(selector, taking: ["v40@0:8^d16^B24@32", "v40@0:8^d16^c24@32"]) else { return nil }
         typealias Getter = @convention(c) (AnyObject, Selector, UnsafeMutablePointer<Double>, UnsafeMutablePointer<ObjCBool>, NSView?) -> Void
         var delay = -1.0, quick = ObjCBool(false)
         unsafeBitCast(method, to: Getter.self)(manager, selector, &delay, &quick, NSView())

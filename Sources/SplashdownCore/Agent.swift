@@ -108,6 +108,8 @@ public struct AgentTracker: Codable, Equatable, Sendable {
     var screenStableSince: Date = .distantPast
     /// The screen a "finished" pattern was last acted on, so one that stays on screen counts once.
     var finishedScreenHash: Int = 0
+    /// The pending request's text was read off the screen, where more of it may be drawn a moment later.
+    var detailFromScreen = false
     /// The agents known here, with the user's own; not saved, the service sets it from the settings.
     public var catalog = AgentCatalog.standard
 
@@ -292,8 +294,9 @@ public struct AgentTracker: Codable, Equatable, Sendable {
         if state == .waiting, pending != nil {
             let options = AgentTracker.parseOptions(tail)
             if !options.isEmpty { pending?.options = options }
-            if let command = AgentTracker.commandLine(tail), pending?.detail.isEmpty == true || pending?.detail.lowercased() == "permission needs input" {
+            if let command = AgentTracker.commandLine(tail), detailFromScreen || pending?.detail.isEmpty == true || pending?.detail.lowercased() == "permission needs input" {
                 pending?.detail = command
+                detailFromScreen = true
             }
         }
         guard !hasStructuredSignal else { return }
@@ -308,6 +311,7 @@ public struct AgentTracker: Codable, Equatable, Sendable {
             if state != .waiting || pending?.title != title {
                 pending = nil
                 wait(waitingRule?.kind ?? .permission, title: title, detail: AgentTracker.commandLine(tail) ?? "")
+                detailFromScreen = pending?.detail.isEmpty == false
                 pending?.options = AgentTracker.parseOptions(tail)
             }
             return
@@ -378,6 +382,7 @@ public struct AgentTracker: Codable, Equatable, Sendable {
         pending = PendingRequest(kind: kind, title: title, detail: detail, options: pending?.options ?? [])
         state = .waiting
         message = title
+        detailFromScreen = false
     }
 
     func toolLine(_ event: HookEvent) -> String {
@@ -486,19 +491,35 @@ public struct AgentTracker: Codable, Equatable, Sendable {
         }
     }
 
-    /// The command an agent asks to run, shown as `$ command` above the choices (Codex, OpenCode).
+    /// The command an agent asks to run, shown as `$ command` between the question and the choices (Codex,
+    /// OpenCode). All rows of it, each on a line of its own: the screen does not say whether a row ends where
+    /// the command has a space, a line break or neither. When the question above it is not on screen, the
+    /// command may begin higher up, and that is said.
     static func commandLine(_ rows: [String]) -> String? {
-        for row in rows.reversed() {
+        let lines = rows.map { row -> String in
             var line = row.trimmingCharacters(in: .whitespaces)
             for prefix in ["┃", "│"] where line.hasPrefix(prefix) { line = String(line.dropFirst()).trimmingCharacters(in: .whitespaces) }
-            guard line.hasPrefix("$ ") else { continue }
-            var command = String(line.dropFirst(2))
             // A side panel may share the row, a long way to the right.
-            if let gap = command.range(of: "     ") { command = String(command[..<gap.lowerBound]) }
-            command = command.trimmingCharacters(in: CharacterSet(charactersIn: " │┃"))
-            if !command.isEmpty { return TextUtil.wholeLine(command) }
+            if let gap = line.range(of: "     ") { line = String(line[..<gap.lowerBound]) }
+            return line.trimmingCharacters(in: CharacterSet(charactersIn: " │┃"))
         }
-        return nil
+        let question = lines.lastIndex { line in
+            let line = line.lowercased()
+            return line.contains("would you like to") || line.contains("permission required") || line.contains("do you want to")
+        }
+        // The first after the question: a later row that starts the same way is part of the command.
+        let first = question.flatMap { q in lines[q...].firstIndex { $0.hasPrefix("$ ") } }
+        guard let start = first ?? lines.lastIndex(where: { $0.hasPrefix("$ ") }) else { return nil }
+        // The last row that begins the choices, for the same reason.
+        let choices = lines.lastIndex { line in
+            line.range(of: #"^[❯>›●]?\s*1\.\s"#, options: .regularExpression) != nil || line.contains("⇆ select")
+                || line.hasPrefix("❯ ") || line.hasPrefix("› ")
+        }
+        let end = choices.flatMap { $0 > start ? $0 : nil } ?? lines.count
+        let command = ([String(lines[start].dropFirst(2))] + lines[(start + 1)..<end])
+            .map { TextUtil.oneLine(TextUtil.showingHidden($0), limit: .max) }.filter { !$0.isEmpty }.joined(separator: "\n")
+        guard !command.isEmpty else { return nil }
+        return (first == nil ? "(The beginning may not be shown here: read it in the session before you answer)\n" : "") + TextUtil.whole(command)
     }
 
     /// Choices picked with the arrow keys, where a pointer marks the current one:
@@ -559,7 +580,10 @@ public enum TextUtil {
 
     /// What the user decides on, uncut. One too long to be shown says how much is missing.
     static func wholeLine(_ text: String, limit: Int = 20_000) -> String {
-        let line = oneLine(text, limit: .max)
+        whole(oneLine(text, limit: .max), limit: limit)
+    }
+
+    static func whole(_ line: String, limit: Int = 20_000) -> String {
         guard line.count > limit else { return line }
         return line.prefix(limit) + "… (\(line.count - limit) more characters are not shown here: read them in the session before you answer)"
     }

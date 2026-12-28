@@ -49,6 +49,7 @@ extension AppModel {
         watch.keep(roots)
         // A look nobody asked for skips repositories where nothing changed since the last one.
         let everything = fetch || force
+        let asked = repoQuestions
         DispatchQueue.global(qos: .utility).async { [weak self] in
             var found: [RepoStatus] = []
             for root in roots {
@@ -68,9 +69,17 @@ extension AppModel {
                 }
                 found.append(status)
             }
+            // A button's question is about submodules too, which the look above leaves alone.
+            var settled: [String: GitQuestion?] = [:]
+            for (root, question) in asked {
+                let now = Repos.question(root)
+                if now != question { settled[root] = .some(now) }
+            }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.repoScanRunning = false
+                // Unless a button has asked something else meanwhile.
+                for (root, question) in settled where self.repoQuestions[root] == asked[root] { self.repoQuestions[root] = question }
                 // The context changed while this scan ran: its result belongs to the old one.
                 guard roots == self.repoRoots() else {
                     self.refreshRepos()
@@ -116,9 +125,9 @@ extension AppModel {
                 if status.lastNeedsReason, let last = status.last {
                     let key = last.attemptKey
                     var reason = known[key] ?? reasons[key]
-                    if reason == nil, !askedRecently.contains(key), !asked.contains(key) {
+                    if reason?.certain != true, !askedRecently.contains(key), !asked.contains(key) {
                         asked.append(key)
-                        reason = Actions.failure(slug: slug, run: last)
+                        reason = Actions.failure(slug: slug, run: last) ?? reason
                     }
                     if let reason {
                         reasons[key] = reason
@@ -906,10 +915,15 @@ struct ActionsLine: View {
     var status: ActionsStatus
 
     var body: some View {
+        // The times in the tooltips and in what VoiceOver reads move on too.
+        TimelineView(.periodic(from: .now, by: 30)) { rows(now: $0.date) }
+    }
+
+    func rows(now: Date) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if let current = status.currentTitle {
                 row(link: status.link, id: "actions.\(repo).now",
-                    tip: current, more: status.currentDetail() + (status.link == nil ? "" : "\nClick to open it on GitHub")) { date in
+                    tip: current, more: status.currentDetail(now: now) + (status.link == nil ? "" : "\nClick to open it on GitHub")) { date in
                     ProgressView().controlSize(.mini).scaleEffect(0.75).frame(width: 14)
                     Text(current).font(.system(size: 10.5, weight: .medium)).foregroundStyle(Tok.violet)
                         .lineLimit(1).truncationMode(.tail).layoutPriority(1)
@@ -917,12 +931,12 @@ struct ActionsLine: View {
                     Text(status.age(now: date)).font(.system(size: 10.5)).monospacedDigit()
                         .foregroundStyle(Tok.text3).lineLimit(1).fixedSize()
                 }
-                .accessibilityLabel("GitHub Actions for \(repo) now: \(current), \(status.age())")
+                .accessibilityLabel("GitHub Actions for \(repo) now: \(current), \(status.age(now: now))")
             }
             if let last = status.lastTitle {
                 row(link: status.last?.url, id: "actions.\(repo).last",
                     tip: (status.building ? "Last finished: " : "") + last,
-                    more: status.lastDetail() + "\nClick to open it on GitHub") { date in
+                    more: status.lastDetail(now: now) + "\nClick to open it on GitHub") { date in
                     Image(systemName: symbol).font(.system(size: 10, weight: .semibold)).foregroundStyle(color).frame(width: 14)
                     // With a run going this line is the past: its mark and "30m ago" say so, and it is
                     // quieter. No "Last:" in front, which left no room for the reason at sidebar width.
@@ -934,7 +948,7 @@ struct ActionsLine: View {
                     Text(status.lastAge(now: date)).font(.system(size: 10.5)).monospacedDigit()
                         .foregroundStyle(Tok.text3).lineLimit(1).fixedSize()
                 }
-                .accessibilityLabel("GitHub Actions for \(repo), last run: \(last), \(status.lastAge())")
+                .accessibilityLabel("GitHub Actions for \(repo), last run: \(last), \(status.lastAge(now: now))")
             }
         }
         .accessibilityElement(children: .contain)
@@ -944,7 +958,7 @@ struct ActionsLine: View {
     func row<Content: View>(link: String?, id: String, tip: String, more: String,
                             @ViewBuilder content: @escaping (Date) -> Content) -> some View {
         Button {
-            if let link, let url = URL(string: link) { NSWorkspace.shared.open(url) }
+            if let url = Actions.page(link) { NSWorkspace.shared.open(url) }
         } label: {
             TimelineView(.periodic(from: .now, by: status.building ? 1 : 30)) { context in
                 HStack(spacing: 5) { content(context.date) }

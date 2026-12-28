@@ -63,7 +63,8 @@ import SplashdownDaemonKit
 
         // Open the todo, change its title, save.
         await app.click("todo.row.add retry tests")
-        await app.click("todo.title") { app.bool("typingInTextField") }
+        // Not just any field: the one for new todos has had the keyboard all along.
+        await app.click("todo.title") { (try? app.call(["cmd": "focusedText"]))?["text"] as? String == "add retry tests" }
         app.type(" please")
         await app.click("todo.save") { (app.state["todos"] as? [[String: Any]])?.contains { $0["title"] as? String == "add retry tests please" } == true }
 
@@ -532,6 +533,10 @@ import SplashdownDaemonKit
         #expect(AppProbe.inboxLines("finished") == 4 && AppProbe.inboxLines("failed") == 4)
     }
 
+    @MainActor @Test func aNamedControlIsFoundAgainWhenItsViewComesBack() {
+        #expect(AppProbe.controlIsFoundAfterComingBack() == [true, false, true])
+    }
+
     @Test func questionsInOldOutputAreNotAnswered() async {
         #expect(await AppProbe.answers(to: "\u{1b}[c", old: false) == 1)
         #expect(await AppProbe.answers(to: "\u{1b}[c", old: true) == 0)
@@ -542,6 +547,10 @@ import SplashdownDaemonKit
         #expect(AppProbe.dropped(["/a/\u{15}touch x\r#.png"], shell: "/bin/zsh") == nil)
         #expect(AppProbe.dropped(["/ok", "/a\nb"], shell: "/bin/bash") == nil)
         #expect(AppProbe.dropped([#"/a\'; b"#], shell: "/opt/bin/fish") == #"'/a\\\'; b' "#)
+        #expect(AppProbe.dropped(["/a!b c"], shell: "/bin/tcsh") == #"'/a\!b c' "#)
+        // A shell not known here gets only what every shell reads alike.
+        #expect(AppProbe.dropped(["/a b"], shell: "/opt/bin/nu") == "'/a b' ")
+        #expect(AppProbe.dropped(["/ok", "/it's"], shell: "/opt/bin/nu") == nil)
     }
 
     @Test func controlCharactersAreTakenOut() {

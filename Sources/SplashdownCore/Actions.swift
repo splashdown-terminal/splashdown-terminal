@@ -16,9 +16,11 @@ public struct ActionRun: Codable, Equatable, Sendable {
     public var url: String
     /// 1 for a run's first go; a re-run keeps the run's id and counts up.
     public var attempt: Int?
+    /// What started it: push, workflow_dispatch, pull_request…
+    public var event: String?
 
     public init(id: Int, workflow: String, title: String = "", branch: String = "main", status: String,
-                conclusion: String = "", created: Date, started: Date? = nil, updated: Date? = nil, url: String = "", attempt: Int? = nil) {
+                conclusion: String = "", created: Date, started: Date? = nil, updated: Date? = nil, url: String = "", attempt: Int? = nil, event: String? = nil) {
         databaseId = id
         workflowName = workflow
         displayTitle = title
@@ -30,6 +32,7 @@ public struct ActionRun: Codable, Equatable, Sendable {
         updatedAt = updated ?? created
         self.url = url
         self.attempt = attempt
+        self.event = event
     }
 
     /// One go of a run: what a reason why it failed is remembered under.
@@ -40,7 +43,9 @@ public struct ActionRun: Codable, Equatable, Sendable {
     public var running: Bool { status == "in_progress" }
     public var since: Date { startedAt ?? createdAt }
 
-    public static let fields = "databaseId,workflowName,displayTitle,headBranch,status,conclusion,createdAt,startedAt,updatedAt,url,attempt"
+    public static let fields = "databaseId,workflowName,displayTitle,headBranch,status,conclusion,createdAt,startedAt,updatedAt,url,event,attempt"
+    /// For a gh from before it knew `attempt` (2.50), which refuses the whole question.
+    static let olderFields = String(fields.dropLast(",attempt".count))
 
     public static func decode(_ json: String) -> [ActionRun]? {
         let decoder = JSONDecoder()
@@ -53,8 +58,21 @@ public struct ActionRun: Codable, Equatable, Sendable {
             return date
         }
         guard var runs = try? decoder.decode([ActionRun].self, from: Data(json.utf8)) else { return nil }
-        for i in runs.indices where runs[i].startedAt == .distantPast { runs[i].startedAt = nil }
+        for i in runs.indices {
+            if runs[i].startedAt == .distantPast { runs[i].startedAt = nil }
+            // Whoever can start a run chooses these.
+            runs[i].workflowName = ActionText.clean(runs[i].workflowName, limit: 80)
+            runs[i].displayTitle = ActionText.clean(runs[i].displayTitle, limit: 200)
+            runs[i].headBranch = ActionText.clean(runs[i].headBranch, limit: 120)
+        }
         return runs
+    }
+}
+
+/// Text from GitHub, made fit to show: one line, not too long, nothing invisible that rearranges it.
+enum ActionText {
+    static func clean(_ text: String, limit: Int) -> String {
+        TextUtil.oneLine(TextUtil.sanitizeDisplay(TextUtil.stripANSI(String(text.prefix(4_000)))), limit: limit)
     }
 }
 
@@ -94,7 +112,12 @@ public struct ActionJob: Codable, Equatable, Sendable {
 
     static func decode(_ json: String) -> [ActionJob]? {
         struct Wrapper: Decodable { var jobs: [ActionJob] }
-        return (try? JSONDecoder().decode(Wrapper.self, from: Data(json.utf8)))?.jobs
+        guard var jobs = (try? JSONDecoder().decode(Wrapper.self, from: Data(json.utf8)))?.jobs else { return nil }
+        for i in jobs.indices {
+            jobs[i].name = ActionText.clean(jobs[i].name, limit: 100)
+            for s in jobs[i].steps.indices { jobs[i].steps[s].name = ActionText.clean(jobs[i].steps[s].name, limit: 100) }
+        }
+        return jobs
     }
 }
 
@@ -102,7 +125,7 @@ public struct ActionJob: Codable, Equatable, Sendable {
 /// "no runner available") and in a sentence for its tooltip.
 public struct RunFailure: Equatable, Sendable {
     public enum Kind: String, Equatable, Sendable {
-        case tests, build, lint, signing, step, noRunner, timedOut, cancelled, billing, invalidWorkflow, approval, unknown
+        case tests, build, lint, signing, step, noRunner, runnerLost, notStarted, timedOut, cancelled, billing, invalidWorkflow, approval, unknown
     }
 
     public var kind: Kind
@@ -111,6 +134,8 @@ public struct RunFailure: Equatable, Sendable {
     public var step: String?
     /// What GitHub said about it, when it said something.
     public var message: String?
+    /// False when GitHub's notes could not be read: worth asking again.
+    public var certain = true
 
     public init(kind: Kind, job: String? = nil, step: String? = nil, message: String? = nil) {
         self.kind = kind
@@ -128,6 +153,8 @@ public struct RunFailure: Equatable, Sendable {
         case .signing: return "signing failed"
         case .step: return "“\(step ?? job ?? "a step")” failed"
         case .noRunner: return "no runner available"
+        case .runnerLost: return "runner lost"
+        case .notStarted: return "did not start"
         case .timedOut: return "timed out"
         case .cancelled: return "cancelled"
         case .billing: return "billing problem"
@@ -149,6 +176,8 @@ public struct RunFailure: Equatable, Sendable {
         case .signing: return "Signing or notarizing failed\(place)." + said
         case .step: return "A step failed\(place)." + said
         case .noRunner: return "No runner picked up the job\(job.map { " “\($0)”" } ?? ""), so it never started. A self-hosted runner may be offline or busy." + said
+        case .runnerLost: return "The runner stopped answering\(place)." + said
+        case .notStarted: return "GitHub did not start the job\(job.map { " “\($0)”" } ?? "")." + said
         case .timedOut: return "It ran longer than allowed and was stopped\(place)." + said
         case .cancelled: return "Someone or something cancelled it\(place)." + said
         case .billing: return "GitHub did not start it because of the account's billing or spending limit." + said
@@ -163,7 +192,9 @@ public struct RunFailure: Equatable, Sendable {
     public static func classify(run: ActionRun, jobs: [ActionJob], annotations: [String] = []) -> RunFailure {
         let note = annotations.first { !$0.isEmpty }.map(Self.firstSentence)
         let lowered = annotations.joined(separator: " ").lowercased()
-        if lowered.contains("billing issue") || lowered.contains("spending limit") || lowered.contains("payment") && lowered.contains("not started") {
+        let job = ActionJob.culprit(in: jobs)
+        // Only for a job that never ran: a test's own message can speak of a spending limit too.
+        if job?.neverStarted != false, lowered.contains("billing issue") || lowered.contains("spending limit") || lowered.contains("payment") && lowered.contains("not started") {
             return RunFailure(kind: .billing, message: note)
         }
         switch run.conclusion {
@@ -171,12 +202,15 @@ public struct RunFailure: Equatable, Sendable {
         case "action_required": return RunFailure(kind: .approval, message: note)
         default: break
         }
-        let job = ActionJob.culprit(in: jobs)
         // A job that never ran a step: no runner took it. GitHub's note says so ("not acquired by
         // Runner", "No runner matching"); without one, a failed job that never started means the same.
         if let job, job.neverStarted, job.conclusion != "cancelled" || lowered.contains("runner") {
             if job.conclusion == "timed_out" && !lowered.contains("runner") { return RunFailure(kind: .timedOut, job: job.name, message: note) }
-            return RunFailure(kind: .noRunner, job: job.name, message: note)
+            // Said to be for something else, such as a branch that may not deploy.
+            return RunFailure(kind: note == nil || lowered.contains("runner") ? .noRunner : .notStarted, job: job.name, message: note)
+        }
+        if lowered.contains("lost communication with the server") || lowered.contains("runner has received a shutdown signal") {
+            return RunFailure(kind: .runnerLost, job: job?.name, message: note)
         }
         if lowered.contains("runner") && (lowered.contains("not acquired") || lowered.contains("no runner")) {
             return RunFailure(kind: .noRunner, job: job?.name, message: note)
@@ -185,7 +219,7 @@ public struct RunFailure: Equatable, Sendable {
         if run.conclusion == "timed_out" || job?.conclusion == "timed_out" || step?.conclusion == "timed_out" || lowered.contains("maximum execution time") {
             return RunFailure(kind: .timedOut, job: job?.name, step: step?.name, message: note)
         }
-        if run.conclusion == "cancelled" || job?.conclusion == "cancelled" {
+        if ["cancelled", "stale"].contains(run.conclusion) || job?.conclusion == "cancelled" {
             return RunFailure(kind: .cancelled, job: job?.name, step: step?.name, message: note)
         }
         guard let job else { return RunFailure(kind: .unknown, message: note) }
@@ -196,7 +230,11 @@ public struct RunFailure: Equatable, Sendable {
     /// By whole words, so "Inspect" is no spec and "Deploy design" no signing. A step that both
     /// builds and tests ("Build and test") is named as it is: which half failed is not known.
     static func kind(ofStep name: String) -> Kind {
-        let words = Set(name.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init))
+        let list = name.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        // "Install test dependencies", "Upload build artifact": about them, not doing them.
+        if ["install", "setup", "set", "upload", "download", "cache", "restore"].contains(list.first ?? "") { return .step }
+        // "Sign in to Docker Hub"
+        let words = Set(zip(list, list.dropFirst() + [""]).filter { !($0 == "sign" && $1 == "in") }.map(\.0))
         func any(_ list: [String]) -> Bool { !words.isDisjoint(with: list) }
         let tests = any(["test", "tests", "testing", "xctest", "spec", "specs", "pytest", "jest"])
         let build = any(["build", "builds", "xcodebuild", "compile", "archive"])
@@ -209,8 +247,7 @@ public struct RunFailure: Equatable, Sendable {
     }
 
     static func firstSentence(_ text: String) -> String {
-        let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
-        return line.count > 160 ? String(line.prefix(157)) + "…" : line
+        ActionText.clean(text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text, limit: 160)
     }
 }
 
@@ -230,7 +267,9 @@ public struct ActionsStatus: Equatable, Sendable {
     public init(runs: [ActionRun], branch: String?) {
         active = runs.filter(\.active).sorted { $0.since < $1.since }
         let done = runs.filter { !$0.active && $0.conclusion != "skipped" }.sorted { $0.updatedAt > $1.updatedAt }
-        last = done.first { $0.headBranch == branch } ?? done.first
+        // A pull request from a fork names the fork's branch, and that can be called main too.
+        let own = done.filter { !(["main", "master"].contains($0.headBranch) && ($0.event ?? "").hasPrefix("pull_request")) }
+        last = own.first { $0.headBranch == branch } ?? own.first
     }
 
     public var isEmpty: Bool { active.isEmpty && last == nil }
@@ -336,8 +375,10 @@ public enum Actions {
             text = String(text.dropFirst(prefix.count))
             if text.hasSuffix("/") { text.removeLast() }
             if text.hasSuffix(".git") { text.removeLast(4) }
-            let parts = text.split(separator: "/")
-            return parts.count == 2 ? text : nil
+            // Exactly what GitHub allows: anything more, and gh could take it for another host or path.
+            guard text.range(of: #"^[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._-]+$"#, options: .regularExpression) != nil,
+                  !text.hasSuffix("/."), !text.hasSuffix("/..") else { return nil }
+            return text
         }
         return nil
     }
@@ -367,29 +408,46 @@ public enum Actions {
     /// Blocks; call off the main thread.
     public static func runs(slug: String, limit: Int = 20, timeout: TimeInterval = 20,
                             environment: [String: String] = ProcessInfo.processInfo.environment) -> [ActionRun]? {
-        gh(["run", "list", "-R", slug, "--limit", "\(limit)", "--json", ActionRun.fields], timeout: timeout, environment: environment)
-            .flatMap(ActionRun.decode)
+        func ask(_ fields: String) -> [ActionRun]? {
+            gh(["run", "list", "-R", "github.com/" + slug, "--limit", "\(limit)", "--json", fields], timeout: timeout, environment: environment)
+                .flatMap(ActionRun.decode)
+        }
+        let started = Date()
+        if let runs = ask(ActionRun.fields) { return runs }
+        // Refused at once, not slow: perhaps an older gh.
+        return Date().timeIntervalSince(started) < 5 ? ask(ActionRun.olderFields) : nil
+    }
+
+    /// The page of a run, when it is one on GitHub: the address comes from outside.
+    public static func page(_ link: String?) -> URL? {
+        guard let link, let url = URL(string: link), url.scheme == "https", url.host == "github.com", url.user == nil, url.port == nil else { return nil }
+        return url
     }
 
     /// Why a finished run did not pass: its jobs, and GitHub's notes on the first failed one (which say
     /// "no runner", "billing" and the like). Nil when gh gives nothing. Blocks; call off the main thread.
     public static func failure(slug: String, run: ActionRun, timeout: TimeInterval = 20,
                                environment: [String: String] = ProcessInfo.processInfo.environment) -> RunFailure? {
-        guard let text = gh(["run", "view", "\(run.databaseId)", "-R", slug, "--json", "jobs"], timeout: timeout, environment: environment),
+        guard let text = gh(["run", "view", "\(run.databaseId)", "-R", "github.com/" + slug, "--json", "jobs"], timeout: timeout, environment: environment),
               let jobs = ActionJob.decode(text) else { return nil }
         var notes: [String] = []
+        var read = true
         if let failed = ActionJob.culprit(in: jobs) {
             // Only failures: warnings ("Node.js 20 actions are deprecated") say nothing about why.
             struct Note: Decodable {
                 var message: String?
                 var annotation_level: String?
             }
-            if let text = gh(["api", "repos/\(slug)/check-runs/\(failed.databaseId)/annotations"], timeout: timeout, environment: environment),
+            if let text = gh(["api", "--hostname", "github.com", "repos/\(slug)/check-runs/\(failed.databaseId)/annotations"], timeout: timeout, environment: environment),
                let list = try? JSONDecoder().decode([Note].self, from: Data(text.utf8)) {
                 notes = list.filter { ($0.annotation_level ?? "failure") == "failure" }.compactMap(\.message)
+            } else {
+                read = false
             }
         }
-        return RunFailure.classify(run: run, jobs: jobs, annotations: notes)
+        var reason = RunFailure.classify(run: run, jobs: jobs, annotations: notes)
+        reason.certain = read && reason.kind != .unknown
+        return reason
     }
 
     /// Runs gh and gives what it printed, or nil when it is missing, fails or takes too long.

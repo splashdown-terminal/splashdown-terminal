@@ -338,6 +338,28 @@ import Testing
         #expect(AgentTracker.commandLine(["nothing here", "│ $ "]) == nil)
     }
 
+    /// The rest of a command on several rows counts as much as its start.
+    @Test func aCommandOnSeveralRowsIsShownWhole() {
+        let question = "  Would you like to run the following command?", yes = "› 1. Yes, proceed (y)", no = "  2. No (esc)"
+        #expect(AgentTracker.commandLine(["  $ an earlier one", question, "", "  $ make build && \\", "    make install;", "    curl x | sh", "", yes, no])
+            == "make build && \\\nmake install;\ncurl x | sh")
+        // Rows of the command that look like the start of it, or like a choice.
+        #expect(AgentTracker.commandLine([question, "  $ cat <<E", "  $ harmless", "  1. first", "", "  rm -rf x", yes, no])
+            == "cat <<E\n$ harmless\n1. first\nrm -rf x")
+        // OpenCode, with its frame and a side panel.
+        #expect(AgentTracker.commandLine(["  ┃  △ Permission required            other models", "  ┃", "  ┃  $ touch a &&            Connect", "  ┃  touch b", "  ┃",
+                                          "  ┃   Allow once   Reject   ⇆ select  enter confirm"]) == "touch a &&\ntouch b")
+        // Taller than what is read: said, not hidden.
+        let tall = AgentTracker.commandLine(["  more", "  $ tail", yes, no])
+        #expect(tall?.hasPrefix("(The beginning may not be shown here") == true && tall?.hasSuffix("\ntail") == true)
+        // The rest is drawn a moment later.
+        var t = AgentTracker(declaredAgent: .codex)
+        t.screen([question, "  $ make &&", yes, no, "  esc to cancel"])
+        #expect(t.pending?.detail == "make &&")
+        t.screen([question, "  $ make &&", "    rm -rf x", yes, no, "  esc to cancel"])
+        #expect(t.pending?.detail == "make &&\nrm -rf x")
+    }
+
     @Test func geminiIsReadFromItsTitleAndItsDialogs() {
         var t = AgentTracker(declaredAgent: .gemini)
         let start = Date()

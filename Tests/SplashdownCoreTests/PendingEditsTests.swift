@@ -66,6 +66,26 @@ import Testing
         #expect(edits.apply(to: stale, now: t0).workspace.sessions.count == 1)
     }
 
+    /// A snapshot from before the first of two quick todos took it off the list, and the second then deleted it for good.
+    @Test func aStaleSnapshotDoesNotLoseANewTodo() {
+        let (stale, _, _) = base()
+        var edits = PendingEdits()
+        let one = TodoItem(title: "one", createdAt: t0), two = TodoItem(title: "two", createdAt: t0)
+        edits.note(todos: [one], now: t0)
+        let shown = edits.apply(to: stale, now: t0.addingTimeInterval(0.05))
+        #expect(shown.workspace.todos.map(\.title) == ["one"])
+        edits.note(todos: shown.workspace.todos + [two], now: t0.addingTimeInterval(0.06))
+        var confirmed = stale
+        confirmed.workspace.todos = [one, two]
+        confirmed.workspace.todos[0].createdAt = t0.addingTimeInterval(0.0004) // rounded on the way
+        #expect(edits.apply(to: confirmed, now: t0.addingTimeInterval(0.1)) == confirmed)
+        #expect(edits.isEmpty)
+        // Never confirmed: the service's word is final after a second.
+        edits.note(todos: [], now: t0)
+        #expect(edits.apply(to: confirmed, now: t0.addingTimeInterval(2)).workspace.todos.count == 2)
+        #expect(edits.isEmpty)
+    }
+
     @Test func contextSwitchAndNewContextSurviveAStaleSnapshot() {
         let (stale, _, _) = base()
         var edits = PendingEdits()

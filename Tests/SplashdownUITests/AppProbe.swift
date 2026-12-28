@@ -7,6 +7,18 @@ import SplashdownCore
 enum AppProbe {
     static func automationPath(_ env: [String: String], debug: Bool) -> String? { AutomationGate.path(env, debugBuild: debug) }
     static func dropped(_ paths: [String], shell: String) -> String? { TerminalController.droppedText(paths, shell: shell) }
+    /// Whether a named control can be found after its view went away and came back in the same place.
+    @MainActor static func controlIsFoundAfterComingBack() -> [Bool] {
+        let registry = AutomationRegistry(), owner = UUID()
+        registry.enabled = true
+        registry.set("x", owner: owner, frame: CGRect(x: 1, y: 2, width: 3, height: 4), window: "main")
+        let before = registry.frames["x"] != nil
+        registry.remove("x", owner: owner)
+        let away = registry.frames["x"] != nil
+        registry.cameBack("x", owner: owner)
+        return [before, away, registry.frames["x"]?.frame == CGRect(x: 1, y: 2, width: 3, height: 4)]
+    }
+
     static func sanitizedPaste(_ text: String) -> String { TerminalController.sanitizedPaste(text) }
 
     /// How many lines of a card's text the Inbox shows, by the name of its kind; nil is all of them.

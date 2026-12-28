@@ -181,7 +181,7 @@ final class AppDriver: @unchecked Sendable {
             last = now
             try? await Task.sleep(nanoseconds: 40_000_000)
         }
-        Issue.record("Control “\(id)” never appeared")
+        Issue.record("Control “\(id)” never appeared — \(diagnosis)")
     }
 
     /// Clicks a control until the click has taken effect. AppKit spends the first click in a

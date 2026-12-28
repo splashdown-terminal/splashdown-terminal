@@ -167,7 +167,7 @@ final class TerminalController: NSObject, TerminalViewDelegate {
             let chosen = self?.model?.settings.shell ?? ""
             return chosen.isEmpty ? ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh" : chosen
         }
-        view.onRefusedDrop = { [weak self] in self?.model?.show("The file's name has control characters in it, so it was not typed", seconds: 6) }
+        view.onRefusedDrop = { [weak self] in self?.model?.show("The file's name has characters in it that cannot be typed safely here, so it was not typed", seconds: 6) }
         view.registerForDraggedTypes([.fileURL])
         applySettings()
     }
@@ -302,11 +302,12 @@ final class TerminalController: NSObject, TerminalViewDelegate {
     /// Text without the control characters a program would act on: C0 controls other than tab and line
     /// breaks, DEL and the C1 range (U+0080–U+009F, which includes the one-character CSI). Without ESC
     /// the text also cannot end a bracketed paste early.
-    /// What dropping files types. Nil when a name holds a control character: typed, it would be a key press.
+    /// What dropping files types. Nil when a name holds a control character (typed, it would be
+    /// a key press) or one that the shell in Settings may read in a way not known here.
     nonisolated static func droppedText(_ paths: [String], shell: String) -> String? {
         guard !paths.contains(where: { $0.unicodeScalars.contains { $0.properties.generalCategory == .control } }) else { return nil }
-        let quote = ShellKind(path: shell) == .fish ? ShellQuote.fishQuote : ShellQuote.quote
-        return paths.map(quote).joined(separator: " ") + " "
+        let quoted = paths.compactMap { ShellQuote.quote($0, forShell: shell) }
+        return quoted.count == paths.count ? quoted.joined(separator: " ") + " " : nil
     }
 
     nonisolated static func sanitizedPaste(_ text: String) -> String {

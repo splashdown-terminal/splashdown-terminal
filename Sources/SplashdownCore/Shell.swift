@@ -14,6 +14,21 @@ public enum ShellQuote {
     public static func fishQuote(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'") + "'"
     }
+
+    /// Quotes a value for the shell at `path`; nil when it is a shell whose rules are not known here and the
+    /// value holds a character they differ on.
+    public static func quote(_ value: String, forShell path: String) -> String? {
+        switch (path as NSString).lastPathComponent {
+        case "zsh", "bash", "sh", "dash", "ksh", "mksh", "ash", "yash": return quote(value)
+        case "fish": return fishQuote(value)
+        // Their history expansion works inside quotes too.
+        case "tcsh", "csh": return quote(value).replacingOccurrences(of: "!", with: "\\!")
+        case "elvish": return "'" + value.replacingOccurrences(of: "'", with: "''") + "'"
+        // It takes the typographic quotes for plain ones.
+        case "pwsh": return "'" + value.map { "'‘’‚‛".contains($0) ? "\($0)\($0)" : String($0) }.joined() + "'"
+        default: return value.contains { "'\\!‘’‚‛".contains($0) } ? nil : quote(value)
+        }
+    }
 }
 
 public enum ShellKind: String, Sendable {

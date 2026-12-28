@@ -193,10 +193,11 @@ public enum Repos {
     /// hooks, and from the root the app found. See `GitGuard`.
     static func look(_ arguments: [String], in directory: String) -> Output {
         guard let root = root(of: directory) else { return (128, "", "not a git repository") }
-        return checked(GitGuard.verdict(root)) {
+        let (verdict, frozen) = GitGuard.look(root)
+        return checked(verdict) {
             // A fetch is the one thing here that writes.
             guard arguments.first != "fetch" || GitGuard.writesStayInside(root) else { return (128, "", linksLeadOut) }
-            return run(GitGuard.unasked + arguments, in: root, lazily: false)
+            return run(GitGuard.unasked + arguments, in: root, lazily: false, frozen: FrozenGit.commands.contains(arguments.first ?? "") ? frozen : nil)
         }
     }
 
@@ -258,9 +259,15 @@ public enum Repos {
         return found
     }
 
+    /// What has to be allowed before a button may run git in `root`, if anything.
+    public static func question(_ root: String) -> GitQuestion? {
+        if case .ask(let question) = GitGuard.verdict(root, submodules: true) { return question }
+        return nil
+    }
+
     /// Throws the question when a button may not run git in `root` yet.
     static func requireApproval(_ root: String) throws {
-        if case .ask(let question) = GitGuard.verdict(root, submodules: true) { throw question }
+        if let question = question(root) { throw question }
     }
 
     /// Runs git as it is, with no check of whose repository it is. For repositories known to be the
@@ -274,7 +281,9 @@ public enum Repos {
     /// `pinned`: only the repository in `root` itself is used, never one in a folder above it.
     /// `lazily`: what a partial clone lacks may be fetched on the way. In a submodule that goes by the
     /// submodule's settings, which only a button's check has looked at.
-    static func run(_ arguments: [String], in root: String, pinned: Bool = true, trimmed: Bool = true, lazily: Bool = true) -> Output {
+    /// `frozen`: with the settings as they were checked.
+    static func run(_ arguments: [String], in root: String, pinned: Bool = true, trimmed: Bool = true, lazily: Bool = true,
+                    frozen: FrozenGit? = nil) -> Output {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: gitProgram)
         process.arguments = ["-C", root] + arguments
@@ -295,6 +304,7 @@ public enum Repos {
             for name in GitGuard.redirecting { env[name] = nil }
             env["GIT_CEILING_DIRECTORIES"] = ((GitGuard.real(root) ?? root) as NSString).deletingLastPathComponent
         }
+        if let frozen { env.merge(frozen.environment) { $1 } }
         process.environment = env
         let ended = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in ended.signal() }

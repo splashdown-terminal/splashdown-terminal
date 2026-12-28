@@ -28,4 +28,15 @@ import Testing
         #expect(PlainFile.text(file, limit: 100)?.count == 100)
         #expect(PlainFile.text(file, limit: 99) == nil && PlainFile.text(dir.path) == nil && PlainFile.text(file + "x") == nil)
     }
+
+    /// A transcript's place is named by a program: a line that never ends must not fill the memory.
+    @Test func aLineWithoutAnEndIsLeftOut() {
+        var buffer = LineBuffer(limit: 10)
+        func add(_ text: String) -> [String] { buffer.lines(adding: Data(text.utf8)).map { String(decoding: $0, as: UTF8.self) } }
+        #expect(add("one\ntw") == ["one"])
+        #expect(add("o\n\nthree\n") == ["two", "", "three"])
+        #expect(add(String(repeating: "x", count: 9)).isEmpty && buffer.partial.count == 9)
+        for _ in 0..<100 { #expect(add("yyyyyyyy").isEmpty && buffer.partial.count <= 10) }
+        #expect(add("end\nnext\n") == ["next"])
+    }
 }

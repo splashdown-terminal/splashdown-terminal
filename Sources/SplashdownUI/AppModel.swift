@@ -1127,6 +1127,7 @@ public final class AppModel: ObservableObject {
 
     func putTodos(_ todos: [TodoItem]) {
         snapshot.workspace.todos = todos
+        pending.note(todos: todos)
         client?.send(.putTodos(todos))
     }
 

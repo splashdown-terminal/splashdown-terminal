@@ -34,6 +34,26 @@ let trickyValues = ["plain", "", "two words", "it's", "\"double\"", "$HOME and `
                     "line1\nline2", "a;b|c&d>e<f", "'''", "~/x *.txt !bang #hash", "\ttab"]
 
 @Suite struct ShellQuoteTests {
+    /// Read back by the shells themselves, those that are on this Mac.
+    @Test(arguments: ["/bin/zsh", "/bin/bash", "/bin/sh", "/bin/dash", "/bin/ksh", "/bin/tcsh", "/bin/csh"])
+    func aQuotedNameIsReadBackAsItWas(_ shell: String) throws {
+        guard FileManager.default.isExecutableFile(atPath: shell) else { return }
+        for name in ["/a b", "/it's", "/a!b", "/a!!'!$HOME`id`\\", "/~x*?[1]{a,b}", "/é ’x"] {
+            let quoted = try #require(ShellQuote.quote(name, forShell: shell))
+            let process = Process(), out = Pipe()
+            process.executableURL = URL(fileURLWithPath: shell)
+            process.arguments = ["-f", "-c", "/usr/bin/printf %s " + quoted].filter { $0 != "-f" || shell.hasSuffix("csh") }
+            process.standardOutput = out
+            process.environment = ["PATH": "/usr/bin:/bin", "HOME": "/", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"]
+            try process.run()
+            let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            process.waitUntilExit()
+            #expect(text == name, "\(shell): \(quoted)")
+        }
+        #expect(ShellQuote.quote("/it's", forShell: "/x/elvish") == "'/it''s'")
+        #expect(ShellQuote.quote("/it’s", forShell: "/x/pwsh") == "'/it’’s'")
+    }
+
     @Test func leavesSafeWordsAlone() {
         #expect(ShellQuote.quote("abc-DEF_1.2/x:y=z@%+,") == "abc-DEF_1.2/x:y=z@%+,")
         #expect(ShellQuote.quote("") == "''")

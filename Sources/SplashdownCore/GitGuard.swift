@@ -78,6 +78,16 @@ public enum GitGuard {
         return GitApprovals.shared.allows(question) ? .clear : .ask(question)
     }
 
+    /// The verdict for one of the commands that only read, with the copy of the settings it is about. Without
+    /// a copy (settings that include other files or are kept per worktree) git reads the repository's own.
+    static func look(_ root: String) -> (verdict: Verdict, frozen: FrozenGit?) {
+        guard let place = place(of: root), let checked = checked(root) else { return (.unreadable, nil) }
+        let found = checked.settings + oldRemotes(root)
+        guard !found.isEmpty else { return (.clear, checked.frozen) }
+        let question = GitQuestion(settings: found, place: place)
+        return GitApprovals.shared.allows(question) ? (.clear, checked.frozen) : (.ask(question), nil)
+    }
+
     private static func collect(_ root: String, as name: String?, submodules: Bool, depth: Int, into found: inout [GitSetting]) -> Bool {
         guard let settings = questionable(root) else { return false }
         found += (settings + oldRemotes(root)).map { GitSetting(submodule: name, key: $0.key, value: $0.value) }
@@ -154,30 +164,57 @@ public enum GitGuard {
 
     // MARK: Reading the settings
 
-    private struct Known { var stamp: [Int64]; var settings: [GitSetting] }
+    struct Known { var stamp: [Int64]; var settings: [GitSetting]; var frozen: FrozenGit? }
     private static let lock = NSLock()
     private nonisolated(unsafe) static var known: [String: Known] = [:]
 
     /// The settings of the repository at `root` that are not on the harmless list; nil when they cannot be read.
-    static func questionable(_ root: String) -> [GitSetting]? {
+    static func questionable(_ root: String) -> [GitSetting]? { checked(root)?.settings }
+
+    static func checked(_ root: String) -> Known? {
         guard let (gitDir, common) = Repos.gitDirs(of: root), let stamp = stamp(gitDir: gitDir, common: common) else { return nil }
         let key = [root, gitDir, common].joined(separator: "\0")
-        if let hit = lock.withLock({ known[key] }), hit.stamp == stamp { return hit.settings }
+        if let hit = lock.withLock({ known[key] }), hit.stamp == stamp, hit.frozen?.isWhole != false { return hit }
         // Git must see the same repository as this function does, or the stamps say nothing.
         let dirs = Repos.run(unasked + ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], in: root)
         let lines = dirs.out.split(separator: "\n").map(String.init)
         guard dirs.code == 0, lines.count == 2, real(lines[0]) == real(gitDir), real(lines[1]) == real(common) else { return nil }
-        let listed = Repos.run(unasked + ["config", "--show-scope", "--includes", "--list", "-z"], in: root, trimmed: false)
-        guard listed.code == 0, let entries = parse(listed.out) else { return nil }
+        func list(_ frozen: FrozenGit?) -> [(key: String, value: String?)]? {
+            let listed = Repos.run(unasked + ["config", "--show-scope", "--includes", "--list", "-z"], in: root, trimmed: false, frozen: frozen)
+            return listed.code == 0 ? parse(listed.out) : nil
+        }
+        // The copy is what is checked, whatever happens to the file it was made from.
+        var frozen = FrozenGit(root: root, gitDir: gitDir, common: common)
+        var read = frozen.flatMap { list($0) }
+        if read == nil || read!.contains(where: { needsTheRepository($0.key, $0.value) }) {
+            frozen?.remove(after: 0)
+            frozen = nil
+            read = list(nil)
+        }
+        guard let entries = read else { return nil }
         let settings = entries.filter { !harmless($0.key, $0.value, root: root) }.map { GitSetting(key: $0.key, value: $0.value ?? "") }
         // What an included file says can change without the repository's own files changing.
+        let result = Known(stamp: stamp, settings: settings, frozen: frozen)
         if !entries.contains(where: { $0.key.hasPrefix("include.") || $0.key.hasPrefix("includeif.") }) {
-            lock.withLock {
-                if known.count > 500 { known.removeAll() }
-                known[key] = Known(stamp: stamp, settings: settings)
+            let old: [Known] = lock.withLock {
+                var old: [Known] = []
+                if known.count > 500 {
+                    old = Array(known.values)
+                    known.removeAll()
+                }
+                if let replaced = known.updateValue(result, forKey: key) { old.append(replaced) }
+                return old
             }
+            for one in old { one.frozen?.remove() }
         }
-        return settings
+        return result
+    }
+
+    /// Settings that a copy of the file cannot stand in for: files named from where the settings are, settings
+    /// of one worktree in a file of its own, and git's own file-system monitor, which outlives the command.
+    private static func needsTheRepository(_ key: String, _ value: String?) -> Bool {
+        key.hasPrefix("include.") || key.hasPrefix("includeif.") || key == "extensions.worktreeconfig"
+            || (key == "core.fsmonitor" && !["false", "no", "off", "0", ""].contains((value ?? "true").lowercased()))
     }
 
     /// The local and worktree entries of `git config --show-scope --list -z`: scope NUL key LF value NUL.
@@ -247,7 +284,7 @@ public enum GitGuard {
     private static let plain: Set<String> = {
         let groups: [String: String] = [
             "core": """
-            repositoryformatversion filemode bare logallrefupdates ignorecase precomposeunicode symlinks autocrlf eol safecrlf quotepath \
+            repositoryformatversion filemode bare logallrefupdates ignorecase precomposeunicode autocrlf eol safecrlf quotepath \
             compression loosecompression bigfilethreshold untrackedcache preloadindex sparsecheckout sparsecheckoutcone checkstat trustctime \
             hidedotfiles longpaths abbrev commentchar commentstring whitespace excludesfile attributesfile hookspath \
             fscache multipackindex commitgraph sharedrepository checkroundtripencoding warnambiguousrefs createobject fsync fsyncmethod \
@@ -329,12 +366,13 @@ public enum GitGuard {
         let section = String(key[..<dot]), name = String(key[key.index(after: last)...])
         let text = value ?? ""
         if key == "core.fsmonitor" { return booleans.contains(text.lowercased()) } // else the name of a program
+        if key == "core.symlinks" { return booleans.contains(text.lowercased()) }
         if key == "core.worktree" { return leadsHome(text, root: root) }
         if key == "credential.helper" { return ["", "osxkeychain"].contains(text) }
         if let exact = lfsFilter[key] { return exact.contains(text) }
-        // Newer versions of git take an address there: the branches would be kept somewhere else.
         // Without these a commit can hold a folder the disk takes for ".git".
         if key == "core.protecthfs" || key == "core.protectntfs" { return ["", "true", "yes", "on", "1"].contains(text.lowercased()) }
+        // Newer versions of git take an address there: the branches would be kept somewhere else.
         if key == "extensions.refstorage" { return ["files", "reftable"].contains(text.lowercased()) }
         if dot == last {
             if key == "remote.pushdefault" { return plainAddress(text) }

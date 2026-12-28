@@ -198,7 +198,7 @@ public struct ConversationTurn: Identifiable, Equatable, Sendable {
 public struct ConversationReader: Sendable {
     public private(set) var turns: [ConversationTurn] = []
     var offset: UInt64 = 0
-    var partial = Data()
+    var buffer = LineBuffer()
     var nextID = 0
     /// Where each tool call is, by its id, so its result can mark it as failed.
     var calls: [String: (turn: Int, entry: Int)] = [:]
@@ -227,7 +227,7 @@ public struct ConversationReader: Sendable {
             changed = !turns.isEmpty
             self = ConversationReader()
         }
-        guard size > offset else { return changed }
+        guard size > offset, size <= LineBuffer.largestFile else { return changed }
         try? handle.seek(toOffset: offset)
         while true {
             let more: Bool = autoreleasepool {
@@ -245,23 +245,8 @@ public struct ConversationReader: Sendable {
     /// Feeds raw bytes; complete lines are read, a trailing partial line waits for the rest.
     @discardableResult
     public mutating func ingest(_ data: Data) -> Bool {
-        partial.append(data)
-        let first = partial.startIndex
-        var lines: [Range<Int>] = []
-        var rest = 0
-        partial.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
-            guard let base = raw.baseAddress else { return }
-            var start = 0
-            while start < raw.count, let hit = memchr(base + start, 0x0a, raw.count - start) {
-                let end = UnsafeRawPointer(hit) - base
-                lines.append(start..<end)
-                start = end + 1
-            }
-            rest = start
-        }
         var changed = false
-        for range in lines where line(partial[(first + range.lowerBound)..<(first + range.upperBound)]) { changed = true }
-        partial = Data(partial[(first + rest)...])
+        for text in buffer.lines(adding: data) where line(text) { changed = true }
         return changed
     }
 

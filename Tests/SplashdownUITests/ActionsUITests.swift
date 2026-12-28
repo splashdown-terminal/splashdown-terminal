@@ -49,7 +49,7 @@ esac
         func line() -> String { (app.state["repoActions"] as? [String: String])?["proj"] ?? "" }
         #expect(await app.wait("last run passed") { line() == "Release passed" })
         let asked = (try? String(contentsOf: home.appendingPathComponent("gh-was-asked"), encoding: .utf8)) ?? ""
-        #expect(asked.contains("run list -R o/proj"))
+        #expect(asked.contains("run list -R github.com/o/proj"))
 
         // The failed run's jobs, for when it is asked why.
         try #"{"jobs":[{"databaseId":71,"name":"build-and-test","conclusion":"failure","steps":[{"name":"Set up job","conclusion":"success"},{"name":"Run tests","conclusion":"failure"},{"name":"Upload","conclusion":"skipped"}]}]}"#
@@ -67,8 +67,8 @@ esac
         let ids = flat(lines["nodes"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
         #expect(ids.contains("actions.proj.now") && ids.contains("actions.proj.last"))
         let log = (try? String(contentsOf: home.appendingPathComponent("gh-was-asked"), encoding: .utf8)) ?? ""
-        #expect(log.contains("run view 1 -R o/proj --json jobs"))
-        #expect(log.contains("api repos/o/proj/check-runs/71/annotations"))
+        #expect(log.contains("run view 1 -R github.com/o/proj --json jobs"))
+        #expect(log.contains("api --hostname github.com repos/o/proj/check-runs/71/annotations"))
         // A finished run does not change: its jobs are asked about once.
         try runs([(3, "Release", "in_progress", "", 1), (1, "Release", "completed", "failure", 30)]).write(to: file, atomically: true, encoding: .utf8)
         #expect(await app.wait("next check") {
