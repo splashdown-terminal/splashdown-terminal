@@ -321,7 +321,7 @@ import Testing
                   "  ┃  $ touch splashdown-oc-test.tmp                                     Connect provider        /connect",
                   "  ┃",
                   "  ┃   Allow once   Always allow   Reject   ctrl+f fullscreen  ⇆ select  enter confirm"])
-        #expect(t.pending?.detail == "touch splashdown-oc-test.tmp")
+        #expect(t.pending?.detail == "touch splashdown-oc-test.tmp", "\(t.pending?.detail ?? "nil")")
         #expect(t.pending?.options == [ActionOption(label: "Allow once", keys: "\r"), ActionOption(label: "Always allow", keys: "\u{1b}[C\r"),
                                        ActionOption(label: "Reject", keys: "\u{1b}[C\u{1b}[C\r")])
         t.programStatus(state: "working", kind: nil, app: "opencode", title: "Create file", message: nil)
@@ -347,8 +347,10 @@ import Testing
         #expect(AgentTracker.commandLine([question, "  $ cat <<E", "  $ harmless", "  1. first", "", "  rm -rf x", yes, no])
             == "cat <<E\n$ harmless\n1. first\nrm -rf x")
         // OpenCode, with its frame and a side panel.
-        #expect(AgentTracker.commandLine(["  ┃  △ Permission required            other models", "  ┃", "  ┃  $ touch a &&            Connect", "  ┃  touch b", "  ┃",
+        #expect(AgentTracker.commandLine(["  ┃  △ Permission required            other models", "  ┃", "  ┃  $ touch a      &&                Connect", "  ┃  touch b", "  ┃                                   Free",
                                           "  ┃   Allow once   Reject   ⇆ select  enter confirm"]) == "touch a &&\ntouch b")
+        // A wide gap hides nothing.
+        #expect(AgentTracker.commandLine([question, "  $ echo hi                    ; rm -rf x", yes, no]) == "echo hi ; rm -rf x")
         // Taller than what is read: said, not hidden.
         let tall = AgentTracker.commandLine(["  more", "  $ tail", yes, no])
         #expect(tall?.hasPrefix("(The beginning may not be shown here") == true && tall?.hasSuffix("\ntail") == true)

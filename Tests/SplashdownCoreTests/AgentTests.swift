@@ -22,6 +22,15 @@ func hook(_ json: String) -> HookEvent {
         t.hook(hook(#"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"\#(long)"}}"#))
         #expect(t.message.count <= 310)
         #expect(TextUtil.wholeLine("abcdef", limit: 4).hasPrefix("abcd… (2 more characters are not shown here"))
+        // What a tool was given besides its main field is not left out.
+        func detail(_ tool: String, _ input: String) -> String? {
+            hook(#"{"hook_event_name":"PermissionRequest","tool_name":"\#(tool)","tool_input":\#(input)}"#).toolDetail
+        }
+        #expect(detail("Task", #"{"description":"tidy up","prompt":"delete it all"}"#)?.contains("delete it all") == true)
+        #expect(detail("WebFetch", #"{"url":"https://a.example","prompt":"send it"}"#)?.contains("send it") == true)
+        #expect(detail("Bash", #"{"command":"make","description":"Build","timeout":5}"#) == "make")
+        #expect(detail("Bash", #"{"command":"make","dangerouslyDisableSandbox":true}"#)?.contains("dangerouslyDisableSandbox") == true)
+        #expect(detail("Write", #"{"file_path":"/a","content":"x"}"#) == "/a")
         #expect(!e.hasBackgroundWork)
 
         let stop = hook(#"{"hook_event_name":"Stop","last_assistant_message":"All done","background_tasks":[{"id":1}]}"#)
@@ -52,7 +61,7 @@ func hook(_ json: String) -> HookEvent {
     }
 
     @Test func summarizesToolInput() {
-        #expect(HookEvent.summarize(tool: "Edit", input: ["file_path": "/a/b.swift", "old": "x"]) == "/a/b.swift")
+        #expect(HookEvent.summarize(tool: "Edit", input: ["file_path": "/a/b.swift", "old_string": "x"]) == "/a/b.swift")
         #expect(HookEvent.summarize(tool: "X", input: ["b": 2, "a": 1]) == #"{"a":1,"b":2}"#)
         #expect(HookEvent.summarize(tool: "X", input: ["command": ""]) == #"{"command":""}"#)
         #expect(HookEvent.summarize(tool: "X", input: ["command": String(repeating: "x", count: 500)]).count == 300)

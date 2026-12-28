@@ -106,36 +106,85 @@ public enum GitGuard {
     }
 
     /// Whether what git writes in its folder stays there. It writes through symbolic links, and what it
-    /// writes holds text the repository chose (addresses, names), so a link may only lead to another place
-    /// in the same git folder. The hooks may be anywhere: git only reads those.
+    /// writes holds text the repository chose (addresses, names). A link may therefore only lead to an ordinary
+    /// file in the same git folder: one to a folder could lead on, through links in there, to anywhere.
+    /// The hooks may be anywhere: git only reads those. Submodules and worktrees have git folders of their own inside.
     static func writesStayInside(_ root: String) -> Bool {
         guard let (gitDir, common) = Repos.gitDirs(of: root), let own = real(gitDir), let shared = real(common) else { return false }
-        let fm = FileManager.default
-        func inside(_ path: String) -> Bool {
+        var left = 300_000
+
+        enum Kind { case folder, other, bad }
+        func kind(_ path: String, top: Bool) -> Kind {
             var info = stat()
-            guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFLNK else { return true }
+            guard lstat(path, &info) == 0 else { return errno == ENOENT ? .other : .bad } // gone since the folder was read
+            if info.st_mode & S_IFMT == S_IFDIR { return .folder }
+            guard info.st_mode & S_IFMT == S_IFLNK else { return .other }
             guard let target = real(path) else {
                 // The old way to say which branch is checked out, before its first commit.
-                let named = (try? fm.destinationOfSymbolicLink(atPath: path)) ?? ""
-                return (path as NSString).lastPathComponent == "HEAD" && named.hasPrefix("refs/heads/") && !named.contains("..")
+                let named = (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) ?? ""
+                return top && (path as NSString).lastPathComponent == "HEAD" && named.hasPrefix("refs/heads/") && !named.contains("..") ? .other : .bad
             }
-            return target.hasPrefix(own + "/") || target.hasPrefix(shared + "/")
+            guard target.hasPrefix(own + "/") || target.hasPrefix(shared + "/"), stat(target, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return .bad }
+            return .other
         }
-        for folder in Set([own, shared]) {
-            guard let top = try? fm.contentsOfDirectory(atPath: folder) else { return false }
-            for name in top where name != "hooks" {
-                let path = folder + "/" + name
-                guard inside(path) else { return false }
-                // The objects of other repositories and of large files are many, and never written by name.
-                if ["modules", "worktrees", "lfs", "annex"].contains(name) { continue }
-                if name == "objects" {
-                    guard let folders = try? fm.contentsOfDirectory(atPath: path), folders.allSatisfy({ inside(path + "/" + $0) }) else { return false }
-                    continue
+        func names(_ folder: String) -> [String]? {
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder) else { return nil }
+            left -= names.count
+            return left > 0 ? names : nil
+        }
+        func files(_ folder: String, depth: Int) -> Bool {
+            guard depth < 60, let names = names(folder) else { return false }
+            return names.allSatisfy { name in
+                switch kind(folder + "/" + name, top: false) {
+                case .bad: return false
+                case .other: return true
+                case .folder: return files(folder + "/" + name, depth: depth + 1)
                 }
-                guard let below = Repos.names(under: path, limit: 300_000), below.allSatisfy({ inside(path + "/" + $0) }) else { return false }
             }
         }
-        return true
+        /// The many small folders of objects are only looked at themselves: git writes a new file there and then names it.
+        func objects(_ folder: String) -> Bool {
+            guard let names = names(folder) else { return false }
+            return names.allSatisfy { name in
+                let path = folder + "/" + name
+                switch kind(path, top: false) {
+                case .bad: return false
+                case .other: return true
+                case .folder: return name.count == 2 || files(path, depth: 0)
+                }
+            }
+        }
+        func modules(_ folder: String, depth: Int) -> Bool {
+            guard depth < 60, let names = names(folder) else { return false }
+            if names.contains("HEAD"), names.contains("objects") { return gitFolder(folder, depth: depth + 1) }
+            return names.allSatisfy { name in
+                switch kind(folder + "/" + name, top: false) {
+                case .bad: return false
+                case .other: return true
+                case .folder: return modules(folder + "/" + name, depth: depth + 1)
+                }
+            }
+        }
+        func gitFolder(_ folder: String, depth: Int) -> Bool {
+            guard depth < 60, let names = names(folder) else { return false }
+            return names.allSatisfy { name in
+                if name == "hooks" { return true }
+                let path = folder + "/" + name
+                switch kind(path, top: true) {
+                case .bad: return false
+                case .other: return true
+                case .folder:
+                    switch name {
+                    case "objects": return objects(path)
+                    case "modules": return modules(path, depth: depth + 1)
+                    // Large files, many, and never written by git itself. Nothing leads in here: links to folders are refused.
+                    case "lfs", "annex": return true
+                    default: return files(path, depth: depth + 1)
+                    }
+                }
+            }
+        }
+        return Set([own, shared]).allSatisfy { gitFolder($0, depth: 0) }
     }
 
     /// Remotes written the way git did before its settings file, a file each, that lead to a program.
@@ -371,7 +420,10 @@ public enum GitGuard {
         if key == "credential.helper" { return ["", "osxkeychain"].contains(text) }
         if let exact = lfsFilter[key] { return exact.contains(text) }
         // Without these a commit can hold a folder the disk takes for ".git".
-        if key == "core.protecthfs" || key == "core.protectntfs" { return ["", "true", "yes", "on", "1"].contains(text.lowercased()) }
+        if key == "core.protecthfs" || key == "core.protectntfs" { 
+            // Without "=" it is on; with nothing after the "=" it is off.
+            return value == nil || ["true", "yes", "on", "1"].contains(text.lowercased())
+        }
         // Newer versions of git take an address there: the branches would be kept somewhere else.
         if key == "extensions.refstorage" { return ["files", "reftable"].contains(text.lowercased()) }
         if dot == last {

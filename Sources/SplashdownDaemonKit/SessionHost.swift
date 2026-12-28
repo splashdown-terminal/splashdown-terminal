@@ -1322,7 +1322,7 @@ Snapshot(workspace: workspace, runtimes: runtimes, actions: actions, revision: r
                 guard let value, real != nil || shell > 0 && kill(shell, 0) != 0 && errno == EPERM,
                       let path = SessionHost.folder(reported: value, real: real) else { continue }
                 // Only a report that was right shows that the shell sends them, so that the folder need not be looked up.
-                if real == nil || GitGuard.real(path) == GitGuard.real(SessionHost.reportedPath(value)?.path ?? "") { session.sawOSC7 = true }
+                if let real, let found = GitGuard.real(real), found == GitGuard.real(SessionHost.reportedPath(value)?.path ?? "") { session.sawOSC7 = true }
                 setCwd(id, path)
             case .bell:
                 if !isFocused(id) {

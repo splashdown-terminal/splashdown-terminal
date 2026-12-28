@@ -50,10 +50,10 @@ index 30d7355..07db343 100644
  
      /// Checks a link with SwiftTerm's policy, then opens it with its default handler.
 diff --git a/Sources/SwiftTerm/Mac/UntrustedTerminalLink.swift b/Sources/SwiftTerm/Mac/UntrustedTerminalLink.swift
-index 595ae6a..c54924c 100644
+index 595ae6a..fb98563 100644
 --- a/Sources/SwiftTerm/Mac/UntrustedTerminalLink.swift
 +++ b/Sources/SwiftTerm/Mac/UntrustedTerminalLink.swift
-@@ -107,6 +107,26 @@ struct UntrustedTerminalLink: Equatable {
+@@ -107,6 +107,28 @@ struct UntrustedTerminalLink: Equatable {
          value.unicodeScalars.contains(where: isUnsafeCharacter)
      }
  
@@ -65,7 +65,9 @@ index 595ae6a..c54924c 100644
 +        // Finder itself shows a folder, unless it is a document or a program made of files.
 +        if values.isDirectory == true { return values.isPackage != true && (values.contentType?.conforms(to: .folder) ?? false) }
 +        // Text to the system, but taken in by the calendar or the address book.
-+        let imported: [UTType] = [.calendarEvent, .vCard, .emailMessage, .internetShortcut]
++        // Pages and playlists fetch from addresses they name, and a page can run scripts.
++        let imported: [UTType] = [.calendarEvent, .vCard, .emailMessage, .internetShortcut, .html, .svg, .playlist, .webArchive]
++        if ["html", "htm", "xhtml", "xht", "svg", "svgz", "m3u", "m3u8", "pls"].contains(url.pathExtension.lowercased()) { return false }
 +        if let type = values.contentType, !imported.contains(where: { type.conforms(to: $0) }),
 +           [UTType.text, .image, .audiovisualContent, .pdf].contains(where: { type.conforms(to: $0) }) { return true }
 +        return plainTextExtensions.contains(url.pathExtension.lowercased())
@@ -80,7 +82,7 @@ index 595ae6a..c54924c 100644
      /// Shows the effective target on one line.
      var displayString: String {
          let normalized: String
-@@ -189,9 +209,10 @@ private extension UntrustedTerminalLink {
+@@ -189,9 +211,10 @@ private extension UntrustedTerminalLink {
      }
  
      static let unsafePathExtensions: Set<String> = [

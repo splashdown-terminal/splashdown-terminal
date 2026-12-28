@@ -63,8 +63,21 @@ public struct HookEvent: Equatable, Sendable {
     }
 
     static func describe(tool: String, input: [String: Any]) -> String {
-        // A tool of an MCP server names its fields as it likes: a kind "description" must not stand for the rest.
-        if tool.hasPrefix("mcp__"), input.count > 1 { return json(input) }
+        // Files are named, and what is written in them is shown in the session. What these run or look for is said by one field.
+        let known: [String: Set<String>] = [
+            "Bash": ["command", "description", "timeout"],
+            "Read": ["file_path", "offset", "limit"], "Write": ["file_path", "content"],
+            "Edit": ["file_path", "old_string", "new_string", "replace_all"], "MultiEdit": ["file_path", "edits"],
+            "NotebookEdit": ["notebook_path", "cell_id", "cell_type", "edit_mode", "new_source"],
+        ]
+        if let expected = known[tool] {
+            // Anything else it was given (a command to be run outside the sandbox) is shown after it.
+            let rest = input.filter { !expected.contains($0.key) && ($0.value as? Bool) != false }
+            let main = (input["command"] ?? input["file_path"] ?? input["notebook_path"]) as? String ?? ""
+            if !main.isEmpty { return TextUtil.showingHidden(main) + (rest.isEmpty ? "" : "  " + json(rest)) }
+        }
+        // Any other tool names its fields as it likes: a kind "description" must not stand for the rest.
+        if input.count > 1 { return json(input) }
         for key in ["command", "file_path", "path", "url", "pattern", "query", "description", "prompt"] {
             if let value = input[key] as? String, !value.isEmpty {
                 return TextUtil.showingHidden(value)
@@ -496,23 +509,32 @@ public struct AgentTracker: Codable, Equatable, Sendable {
     /// the command has a space, a line break or neither. When the question above it is not on screen, the
     /// command may begin higher up, and that is said.
     static func commandLine(_ rows: [String]) -> String? {
-        let lines = rows.map { row -> String in
-            var line = row.trimmingCharacters(in: .whitespaces)
-            for prefix in ["┃", "│"] where line.hasPrefix(prefix) { line = String(line.dropFirst()).trimmingCharacters(in: .whitespaces) }
-            // A side panel may share the row, a long way to the right.
-            if let gap = line.range(of: "     ") { line = String(line[..<gap.lowerBound]) }
-            return line.trimmingCharacters(in: CharacterSet(charactersIn: " │┃"))
+        func isQuestion(_ row: String) -> Bool {
+            let row = row.lowercased()
+            return row.contains("would you like to") || row.contains("permission required") || row.contains("do you want to")
         }
-        let question = lines.lastIndex { line in
-            let line = line.lowercased()
-            return line.contains("would you like to") || line.contains("permission required") || line.contains("do you want to")
+        let question = rows.lastIndex(where: isQuestion)
+        // OpenCode has a panel to the right of its question. Where it begins is read off the question's own row, never off
+        // a wide gap in the command: what comes after that must not go missing.
+        var panel: Int?
+        if let question, rows[question].trimmingCharacters(in: .whitespaces).hasPrefix("┃"),
+           let gap = rows[question].range(of: #"\S {5,}(?=\S)"#, options: .regularExpression) {
+            panel = rows[question].distance(from: rows[question].startIndex, to: gap.upperBound)
+        }
+        let lines = rows.map { row -> String in
+            var line = row
+            if let panel, row.count > panel, row[row.index(row.startIndex, offsetBy: panel - 1)] == " " { line = String(row.prefix(panel)) }
+            line = line.trimmingCharacters(in: .whitespaces)
+            for prefix in ["┃", "│"] where line.hasPrefix(prefix) { line = String(line.dropFirst()).trimmingCharacters(in: .whitespaces) }
+            return line.trimmingCharacters(in: CharacterSet(charactersIn: " │┃"))
         }
         // The first after the question: a later row that starts the same way is part of the command.
         let first = question.flatMap { q in lines[q...].firstIndex { $0.hasPrefix("$ ") } }
         guard let start = first ?? lines.lastIndex(where: { $0.hasPrefix("$ ") }) else { return nil }
         // The last row that begins the choices, for the same reason.
-        let choices = lines.lastIndex { line in
-            line.range(of: #"^[❯>›●]?\s*1\.\s"#, options: .regularExpression) != nil || line.contains("⇆ select")
+        let choices = lines.indices.last { index in
+            let line = lines[index]
+            return line.range(of: #"^[❯>›●]?\s*1\.\s"#, options: .regularExpression) != nil || rows[index].contains("⇆ select")
                 || line.hasPrefix("❯ ") || line.hasPrefix("› ")
         }
         let end = choices.flatMap { $0 > start ? $0 : nil } ?? lines.count

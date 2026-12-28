@@ -115,7 +115,9 @@ struct UntrustedTerminalLink: Equatable {
         // Finder itself shows a folder, unless it is a document or a program made of files.
         if values.isDirectory == true { return values.isPackage != true && (values.contentType?.conforms(to: .folder) ?? false) }
         // Text to the system, but taken in by the calendar or the address book.
-        let imported: [UTType] = [.calendarEvent, .vCard, .emailMessage, .internetShortcut]
+        // Pages and playlists fetch from addresses they name, and a page can run scripts.
+        let imported: [UTType] = [.calendarEvent, .vCard, .emailMessage, .internetShortcut, .html, .svg, .playlist, .webArchive]
+        if ["html", "htm", "xhtml", "xht", "svg", "svgz", "m3u", "m3u8", "pls"].contains(url.pathExtension.lowercased()) { return false }
         if let type = values.contentType, !imported.contains(where: { type.conforms(to: $0) }),
            [UTType.text, .image, .audiovisualContent, .pdf].contains(where: { type.conforms(to: $0) }) { return true }
         return plainTextExtensions.contains(url.pathExtension.lowercased())

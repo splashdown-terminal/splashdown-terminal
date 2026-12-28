@@ -94,11 +94,12 @@ import Testing
             #expect(decision(name) == .deny(.unsafeFile), "\(name)")
         }
         // Shown in Finder instead of opened.
-        for name in ["a.dmg", "a.iso", "a.zip", "a.docm", "a.xlsx", "a.ics", "a.vcf", "a.eml", "a.unknownkind", "noextension", "a.ipynb"] {
+        for name in ["a.dmg", "a.iso", "a.zip", "a.docm", "a.xlsx", "a.ics", "a.vcf", "a.eml", "a.unknownkind", "noextension", "a.ipynb",
+                     "a.html", "a.xhtml", "a.svg", "a.m3u8", "a.pls"] {
             _ = decision(name)
             #expect(!UntrustedTerminalLink.opensDirectly(dir.appendingPathComponent(name)), "\(name)")
         }
-        for name in ["a.md", "a.txt", "a.swift", "a.ts", "a.rs", "a.toml", "a.json", "a.yaml", "a.log", "a.csv", "a.html", "a.png", "a.svg", "a.pdf", "a.mp4"] {
+        for name in ["a.md", "a.txt", "a.swift", "a.ts", "a.rs", "a.toml", "a.json", "a.yaml", "a.log", "a.csv", "a.png", "a.pdf", "a.mp4"] {
             guard case .allow = decision(name) else { Issue.record("\(name) is refused"); continue }
             #expect(UntrustedTerminalLink.opensDirectly(dir.appendingPathComponent(name)), "\(name)")
         }

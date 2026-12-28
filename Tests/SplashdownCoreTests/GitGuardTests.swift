@@ -317,6 +317,8 @@ import Testing
         Repos.git(["config", "extensions.worktreeConfig", "true"], in: place.repo)
         #expect(GitGuard.look(place.repo).verdict == .clear && GitGuard.look(place.repo).frozen == nil)
         #expect(Repos.status(of: place.repo)?.branch == "feature")
+        // Without a value it is on, with an empty one off.
+        #expect(!GitGuard.harmless("core.protecthfs", "", root: place.repo) && GitGuard.harmless("core.protecthfs", nil, root: place.repo))
         #expect(!GitGuard.harmless("core.symlinks", "./x", root: place.repo) && GitGuard.harmless("core.symlinks", "false", root: place.repo))
     }
 
@@ -377,6 +379,42 @@ import Testing
         } else {
             #expect((try? String(contentsOfFile: outside, encoding: .utf8)) == (name == "new" ? nil : "mine\n"))
         }
+    }
+
+    /// A link to a folder inside can lead on, through a link in a place of its own, to a file outside.
+    @Test(arguments: ["modules/l", "worktrees/l", "lfs/l", "annex/l", "hooks/l", "objects/zz/l", "objects/info/l"])
+    func nothingIsWrittenThroughALinkInsideThatLeadsOn(_ inner: String) throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        let other = place.dir.path + "/other", outside = place.dir.path + "/outside", git = place.repo + "/.git/"
+        Repos.git(["clone", "-q", "-c", "user.name=T", "-c", "user.email=t@example.com", place.remote, other], in: place.dir.path)
+        place.write("b\n", "b.txt", in: other)
+        Repos.git(["add", "."], in: other)
+        Repos.git(["commit", "-qm", "B"], in: other)
+        Repos.git(["push", "-q"], in: other)
+        try "mine\n".write(toFile: outside, atomically: true, encoding: .utf8)
+        try FileManager.default.createDirectory(atPath: git + inner + "/remotes/origin", withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: git + inner + "/remotes/origin/main", withDestinationPath: outside)
+        try FileManager.default.removeItem(atPath: git + "logs/refs")
+        try FileManager.default.createSymbolicLink(atPath: git + "logs/refs", withDestinationPath: "../" + inner)
+        #expect(!GitGuard.writesStayInside(place.repo))
+        place.look()
+        #expect(try String(contentsOfFile: outside, encoding: .utf8) == "mine\n")
+        // It is a way out: git by itself takes it.
+        Repos.git(["fetch", "-q"], in: place.repo)
+        #expect(try String(contentsOfFile: outside, encoding: .utf8) != "mine\n")
+    }
+
+    /// Submodules' git folders are inside this one, and the buttons write there.
+    @Test func aLinkInASubmodulesGitFolderCountsToo() throws {
+        let place = try Place()
+        defer { place.cleanup() }
+        Repos.git(["-c", "protocol.file.allow=always", "submodule", "add", "-q", place.remote, "lib"], in: place.repo)
+        #expect(GitGuard.writesStayInside(place.repo) && GitGuard.writesStayInside(place.repo + "/lib"))
+        let log = place.repo + "/.git/modules/lib/logs/HEAD"
+        try? FileManager.default.removeItem(atPath: log)
+        try FileManager.default.createSymbolicLink(atPath: log, withDestinationPath: place.dir.path + "/outside")
+        #expect(!GitGuard.writesStayInside(place.repo))
     }
 
     /// Another repository's git folder holds files that are run and obeyed, too.

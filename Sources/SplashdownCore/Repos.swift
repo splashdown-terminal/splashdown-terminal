@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Where a git repository stands compared with what has been committed and pushed.
 public struct RepoStatus: Equatable, Sendable {
@@ -195,8 +196,8 @@ public enum Repos {
         guard let root = root(of: directory) else { return (128, "", "not a git repository") }
         let (verdict, frozen) = GitGuard.look(root)
         return checked(verdict) {
-            // A fetch is the one thing here that writes.
-            guard arguments.first != "fetch" || GitGuard.writesStayInside(root) else { return (128, "", linksLeadOut) }
+            // The two things here that write; trying a merge stores what it would give.
+            guard !["fetch", "merge-tree"].contains(arguments.first) || GitGuard.writesStayInside(root) else { return (128, "", linksLeadOut) }
             return run(GitGuard.unasked + arguments, in: root, lazily: false, frozen: FrozenGit.commands.contains(arguments.first ?? "") ? frozen : nil)
         }
     }
@@ -249,7 +250,8 @@ public enum Repos {
         let named = run(["rev-parse", "--git-path", "hooks"], in: root)
         if named.code == 0, !named.out.isEmpty {
             let folder = named.out.hasPrefix("/") ? named.out : root + "/" + named.out
-            files += (names(under: folder, limit: 10_000) ?? []).map { folder + "/" + $0 }
+            // Git looks no deeper, and the folder may be the whole repository.
+            files += ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).map { folder + "/" + $0 }
         }
         for name in files {
             var info = stat()
@@ -390,9 +392,17 @@ public enum Repos {
     /// settings. Git is told not to, but only understands since 2.45.
     static func mayLookAhead(_ root: String, version: String? = nil) -> Bool {
         if (version ?? gitVersion).compare("2.45", options: .numeric) != .orderedAscending { return true }
+        // Asked once for each commit: it lists every file there is.
+        guard let commit = commitID("HEAD", in: root) else { return false }
+        if let known = withoutSubmodules.withLock({ $0[root] }), known.commit == commit { return known.answer }
         let tree = look(["ls-tree", "-r", "HEAD"], in: root)
-        return tree.code == 0 && !tree.out.split(separator: "\n").contains { $0.hasPrefix("160000 ") }
+        guard tree.code == 0 else { return false }
+        let answer = !tree.out.split(separator: "\n").contains { $0.hasPrefix("160000 ") }
+        withoutSubmodules.withLock { $0[root] = (commit, answer) }
+        return answer
     }
+
+    private static let withoutSubmodules = OSAllocatedUnfairLock<[String: (commit: String, answer: Bool)]>(initialState: [:])
 
     /// "2.54.0", asked once.
     private static let gitVersion: String = {
