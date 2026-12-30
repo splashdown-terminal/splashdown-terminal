@@ -77,8 +77,13 @@ import Testing
     }
 
     @Test func theReleaseIsCheckedForWhatIsAskedOfIt() throws {
-        let release = try String(contentsOf: Self.root.appendingPathComponent(".github/workflows/release.yml"), encoding: .utf8)
-        #expect(release.contains(#"-R="identifier \"$IDENTIFIER\" and $REQUIREMENT" "$app""#))
+        // The checks are a script of their own, which the workflow and scripts/release-local.sh both run.
+        let workflow = try String(contentsOf: Self.root.appendingPathComponent(".github/workflows/release.yml"), encoding: .utf8)
+        #expect(workflow.contains(#"run: scripts/check-release.sh "$VERSION""#))
+        let local = try String(contentsOf: Self.root.appendingPathComponent("scripts/release-local.sh"), encoding: .utf8)
+        #expect(local.contains(#"scripts/check-release.sh "$VERSION""#))
+        let checks = try String(contentsOf: Self.root.appendingPathComponent("scripts/check-release.sh"), encoding: .utf8)
+        #expect(checks.contains(#"-R="identifier \"$IDENTIFIER\" and $REQUIREMENT" "$app""#))
         let run = Self.run(["/bin/bash", "-c", "eval \"$(grep '^IDENTIFIER=' install.sh)\"; printf %s \"$IDENTIFIER\""])
         #expect(run.output == "io.github.splashdown-terminal.splashdown")
     }

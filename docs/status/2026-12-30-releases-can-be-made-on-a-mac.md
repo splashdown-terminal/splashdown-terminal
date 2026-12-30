@@ -32,7 +32,8 @@ for `release`.
 - `release-local.sh`: `--help`, an unknown `--bump`, the lock (a second run stops with "already
   locked"), and the pre-checks on this Mac (Swift 6.4 and the Developer ID found; stops because no
   notary profile "splashdown" exists yet).
-- The workflow file parses as YAML.
+- The workflow file parses as YAML. `theReleaseIsCheckedForWhatIsAskedOfIt` now checks that the workflow and the
+  local script both run `check-release.sh`, and that it holds the signature check. All tests pass.
 - After a code review (high), fixed and checked: the script starts from any folder; `--help` shows only
   the help; a relative `NOTARY_KEY` is found from the folder it was called from; a commit older than
   the latest release is refused (an older commit than v0.1.0 refused, main accepted); "release exists"
