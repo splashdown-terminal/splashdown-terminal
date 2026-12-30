@@ -404,6 +404,17 @@ final class OffscreenWindow: NSWindow {
         if OffscreenWindow.current === self { OffscreenWindow.current = nil }
         super.close()
     }
+
+    /// A key nothing takes makes AppKit play the system alert. Test copies are sent keys by the
+    /// hundred and must never make a sound on the owner's Mac: counted instead (`soundsSilenced`).
+    override func noResponder(for eventSelector: Selector) {
+        TestSounds.silenced += 1
+    }
+}
+
+/// Sounds a test copy of the app would have played, for tests to see (it plays none).
+@MainActor enum TestSounds {
+    static var silenced = 0
 }
 
 /// A system-wide keyboard shortcut (Carbon hot key; needs no special permission).
@@ -1013,6 +1024,7 @@ final class AutomationServer {
         let window = delegate?.window
         return [
             "connected": model.connection == .connected,
+            "soundsSilenced": TestSounds.silenced,
             "serviceRefusal": model.serviceRefusal ?? "",
             "launchedWithSessionID": ProcessInfo.processInfo.environment["SPLASHDOWN_SESSION_ID"] != nil,
             "agents": model.agents.definitions.map { ["id": $0.id, "name": $0.name, "command": $0.command, "builtIn": $0.builtIn, "resume": $0.resume] as [String: Any] },

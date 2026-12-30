@@ -569,7 +569,8 @@ public final class AppModel: ObservableObject {
     func handle(_ event: DaemonEvent, _ id: ID?, _ title: String, _ body: String) {
         switch event {
         case .bell:
-            if settings.bellSound { NSSound.beep() }
+            // A test copy counts the bell instead of ringing it on the owner's Mac.
+            if settings.bellSound { if AppDelegate.testMode { TestSounds.silenced += 1 } else { NSSound.beep() } }
         case .agentWaiting, .agentFinished:
             if settings.notifyOnAgent { Notifier.shared.post(title: title, body: body, sessionID: id, onlyWhenInactive: id == focusedSessionID, model: self) }
         case .commandFinished, .serviceFailed, .notification:

@@ -314,4 +314,15 @@ import Testing
         #expect(AppProbe.chords(keyCode: kVK_ANSI_A, typed: "a", mods: ["ctrl"]) == ["ctrl+a"])
         #expect(AppProbe.actionsWithoutHandler.isEmpty)
     }
+
+    /// Tests send keys by the hundred; a key nothing takes made AppKit play the system alert on the
+    /// owner's Mac, once per key, from every test copy running. A test copy counts it instead.
+    @Test func aKeyNothingTakesMakesNoSoundInATestCopy() async throws {
+        let app = try await AppDriver.start()
+        defer { app.cleanup() }
+        _ = try app.call(["cmd": "settings", "tab": "general"])
+        await app.wait("settings open") { app.string("settingsTab") == "general" }
+        for key in ["x", "down", "j"] { app.key(key) }
+        #expect(await app.wait("the alert counted, not played") { (app.state["soundsSilenced"] as? Int ?? 0) >= 3 }, "\(app.state["soundsSilenced"] ?? "none")")
+    }
 }
