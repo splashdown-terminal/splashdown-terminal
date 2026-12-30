@@ -267,7 +267,18 @@ import Testing
         // The identifiers are those the build gives.
         let script = try String(contentsOf: UpdaterTests.root.appendingPathComponent("scripts/build-app.sh"), encoding: .utf8)
         #expect(script.contains("io.github.splashdown-terminal.splashdown"))
-        #expect(script.contains("sign --identifier splashdownctl "))
+        #expect(script.contains("sign --identifier \"splashdownctl$ID_SUFFIX\" "))
+        #expect(script.contains("<string>io.github.splashdown-terminal.splashdown${ID_SUFFIX}</string>"))
+    }
+
+    /// Splashdown Dev is signed by the same team, and is still a stranger to the released app's service.
+    @Test func theServiceOfOneAppDoesNotTakeTheOthersProgramsForItsOwn() {
+        for program in ["Splashdown", "splashdownctl"] {
+            let release = CodeIdentity.requirement(team: "ABCDE12345", program: program, variant: .release)
+            let dev = CodeIdentity.requirement(team: "ABCDE12345", program: program, variant: .dev)
+            #expect(dev.hasSuffix(".dev\"") && !release.contains(".dev"))
+            #expect(UpdaterTests.run(["/usr/bin/csreq", "-r=" + dev, "-t"]).status == 0)
+        }
     }
 
     @Test func onlyTheInstalledCommandLineToolReplacesTheService() async throws {

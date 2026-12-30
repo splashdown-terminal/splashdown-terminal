@@ -58,7 +58,7 @@ final class Refusals: @unchecked Sendable {
 }
 
 let usage = """
-splashdownctl \(SplashdownVersion.current) — control Splashdown from a shell
+splashdownctl \(SplashdownVersion.current) — control \(AppVariant.current.name) from a shell
 
   splashdownctl list                         List contexts (workspaces) and sessions
   splashdownctl new [--kind shell|agent|service|port-forward|tool] [--name N]
@@ -81,6 +81,10 @@ switch arguments.first {
 case "daemon":
     signal(SIGPIPE, SIG_IGN)
     signal(SIGHUP, SIG_IGN)
+    // Typed in a session of the other app, which names its own folder: that app could not use this service.
+    if LaunchEnvironment.namesOtherAppsHome(environment) {
+        fail("SPLASHDOWN_HOME is another app's folder; this is \(AppVariant.current.name)'s service.")
+    }
     let ctl = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path
     let resolved = ctl.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: ctl) ? ctl : (Bundle.main.executablePath ?? ctl)
     let host = SessionHost(paths: paths, ctlPath: resolved)

@@ -69,8 +69,10 @@ public enum Updater {
     /// `SPLASHDOWN_UPDATE_FEED` in the environment names a file or address holding release JSON
     /// in GitHub's format, used instead of asking GitHub (for testing an update end to end).
     public static func run(executable: URL, currentVersion: String,
-                           environment: [String: String] = ProcessInfo.processInfo.environment,
+                           environment: [String: String] = ProcessInfo.processInfo.environment, variant: AppVariant = .current,
                            progress: @escaping (String) -> Void) -> Outcome {
+        // No release is Splashdown Dev, and it does not know which checkout it should be built from.
+        guard variant == .release else { return .failed("\(variant.name) is built from a checkout: run scripts/update-local.sh there") }
         var env = environment
         env["PATH"] = [environment["PATH"], "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"].compactMap { $0 }.joined(separator: ":")
         let feed = feedOverride(environment)

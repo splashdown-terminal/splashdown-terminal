@@ -145,6 +145,21 @@ import Testing
                                         environment: ["SPLASHDOWN_SECRETS_FILE": "/tmp/s.json"]) is FileSecretStore)
     }
 
+    /// Splashdown Dev's folder is the user's own as well, and a build being tried out leaves ~/.zshrc alone.
+    @Test func splashdownDevHasNoStandInsAndLeavesTheZshrcAlone() {
+        let dev = SplashdownPaths(environment: ["HOME": NSHomeDirectory()], variant: .dev)
+        let release = SplashdownPaths(environment: ["HOME": NSHomeDirectory()], variant: .release)
+        let own = SplashdownPaths(home: URL(fileURLWithPath: "/tmp/bf-own"))
+        let env = ["SPLASHDOWN_ZSHRC": "/tmp/zshrc", "SPLASHDOWN_SECRETS_FILE": "/tmp/s.json"]
+        #expect(Updater.feedOverride(["SPLASHDOWN_UPDATE_FEED": "/tmp/feed.json", "SPLASHDOWN_HOME": dev.home.path]) == nil)
+        #expect(SessionHost.secretStore(paths: dev, environment: env) is KeychainSecretStore)
+        #expect(SessionHost.standInZshrc(paths: dev, environment: env) == nil)
+        #expect(SessionHost.standInZshrc(paths: release, environment: env) == nil)
+        #expect(SessionHost.standInZshrc(paths: own, environment: env)?.path == "/tmp/zshrc")
+        #expect(SessionHost.zshrcRefusal(paths: dev) != nil)
+        #expect(SessionHost.zshrcRefusal(paths: release) == nil && SessionHost.zshrcRefusal(paths: own) == nil)
+    }
+
     @Test func runtimeStateFromAnotherVersionStillLoads() throws {
         let old = #"{"cwd":{"a":"/tmp"},"stopped":["b"]}"#
         let state = try JSONDecoder().decode(RuntimeState.self, from: Data(old.utf8))

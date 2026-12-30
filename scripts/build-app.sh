@@ -1,12 +1,19 @@
 #!/bin/bash
-# Builds dist/Splashdown.app from the Swift package. Usage: scripts/build-app.sh [debug|release]
+# Builds dist/Splashdown.app from the Swift package. Usage: scripts/build-app.sh [debug|release] [dev]
+# With "dev" it builds dist/Splashdown Dev.app instead: the same app under another name, identifier and
+# icon, with a folder and a service of its own, to run beside the released one (scripts/update-local.sh).
 # Signs with the project's Developer ID when this Mac has it, otherwise ad-hoc; CODESIGN_IDENTITY names
 # another identity ("-" for ad-hoc).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# Asked first: it stops here when the result could not take the place of what is there.
-IDENTITY="$(scripts/signing-identity.sh dist/Splashdown.app)"
 CONFIG="${1:-release}"
+case "${2:-}" in
+  "") NAME="Splashdown" ID_SUFFIX="" ICON="Splashdown" VARIANT_FLAGS=() ;;
+  dev) NAME="Splashdown Dev" ID_SUFFIX=".dev" ICON="SplashdownDev" VARIANT_FLAGS=(-Xswiftc -DSPLASHDOWN_DEV) ;;
+  *) echo "usage: scripts/build-app.sh [debug|release] [dev]" >&2; exit 1 ;;
+esac
+# Asked first: it stops here when the result could not take the place of what is there.
+IDENTITY="$(scripts/signing-identity.sh "dist/$NAME.app" "$NAME")"
 VERSION="$(sed -n 's/.*static let current = "\(.*\)".*/\1/p' Sources/SplashdownDaemonKit/SessionHost.swift)"
 [ -n "$VERSION" ] || { echo "Could not read SplashdownVersion.current from Sources/SplashdownDaemonKit/SessionHost.swift" >&2; exit 1; }
 # Release builds are universal (Apple silicon and Intel); debug builds only the machine's own
@@ -14,13 +21,14 @@ VERSION="$(sed -n 's/.*static let current = "\(.*\)".*/\1/p' Sources/SplashdownD
 UNIVERSAL="${UNIVERSAL:-$([ "$CONFIG" = release ] && echo 1 || echo 0)}"
 ARCH_FLAGS=()
 if [ "$UNIVERSAL" = 1 ]; then ARCH_FLAGS=(--arch arm64 --arch x86_64); fi
-swift build -c "$CONFIG" ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} --product Splashdown
-swift build -c "$CONFIG" ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} --product splashdownctl
-BIN="$(swift build -c "$CONFIG" ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} --show-bin-path)"
+FLAGS=(${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} ${VARIANT_FLAGS[@]+"${VARIANT_FLAGS[@]}"})
+swift build -c "$CONFIG" ${FLAGS[@]+"${FLAGS[@]}"} --product Splashdown
+swift build -c "$CONFIG" ${FLAGS[@]+"${FLAGS[@]}"} --product splashdownctl
+BIN="$(swift build -c "$CONFIG" ${FLAGS[@]+"${FLAGS[@]}"} --show-bin-path)"
 # Put together beside the finished app, which stays as it is until the new one is signed.
 WORK="dist/.building-$$"
 trap 'rm -rf "$WORK"' EXIT
-APP="$WORK/Splashdown.app"
+APP="$WORK/$NAME.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/Splashdown" "$APP/Contents/MacOS/Splashdown"
 cp "$BIN/splashdownctl" "$APP/Contents/MacOS/splashdownctl"
@@ -39,17 +47,22 @@ for PROGRAM in Splashdown splashdownctl; do
     done
   fi
 done
-if [ -f Resources/Splashdown.icns ]; then cp Resources/Splashdown.icns "$APP/Contents/Resources/Splashdown.icns"; fi
+# The two apps must never use each other's folder, which the programs themselves decide.
+case "$("$APP/Contents/MacOS/splashdownctl" help)" in
+  *"control $NAME from"*) ;;
+  *) echo "The programs were not built as $NAME" >&2; exit 1 ;;
+esac
+if [ -f "Resources/$ICON.icns" ]; then cp "Resources/$ICON.icns" "$APP/Contents/Resources/$ICON.icns"; fi
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Splashdown</string>
-  <key>CFBundleDisplayName</key><string>Splashdown</string>
-  <key>CFBundleIdentifier</key><string>io.github.splashdown-terminal.splashdown</string>
+  <key>CFBundleName</key><string>${NAME}</string>
+  <key>CFBundleDisplayName</key><string>${NAME}</string>
+  <key>CFBundleIdentifier</key><string>io.github.splashdown-terminal.splashdown${ID_SUFFIX}</string>
   <key>CFBundleExecutable</key><string>Splashdown</string>
-  <key>CFBundleIconFile</key><string>Splashdown</string>
+  <key>CFBundleIconFile</key><string>${ICON}</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${VERSION}</string>
   <key>CFBundleVersion</key><string>${VERSION}</string>
@@ -60,12 +73,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
   <key>NSHumanReadableCopyright</key><string>© 2026 Splashdown</string>
-  <key>NSAppleEventsUsageDescription</key><string>Programs you run in Splashdown may ask to control other apps.</string>
-  <key>NSDesktopFolderUsageDescription</key><string>Programs you run in Splashdown may read files in your Desktop folder.</string>
-  <key>NSDocumentsFolderUsageDescription</key><string>Programs you run in Splashdown may read files in your Documents folder.</string>
-  <key>NSMicrophoneUsageDescription</key><string>Splashdown listens while you dictate, and programs you run in Splashdown may use the microphone.</string>
-  <key>NSSpeechRecognitionUsageDescription</key><string>Splashdown turns what you dictate into text for a session or a saved prompt.</string>
-  <key>NSDownloadsFolderUsageDescription</key><string>Programs you run in Splashdown may read files in your Downloads folder.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Programs you run in ${NAME} may ask to control other apps.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>Programs you run in ${NAME} may read files in your Desktop folder.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Programs you run in ${NAME} may read files in your Documents folder.</string>
+  <key>NSMicrophoneUsageDescription</key><string>${NAME} listens while you dictate, and programs you run in ${NAME} may use the microphone.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>${NAME} turns what you dictate into text for a session or a saved prompt.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Programs you run in ${NAME} may read files in your Downloads folder.</string>
 </dict>
 </plist>
 PLIST
@@ -86,10 +99,10 @@ sign() {
   fi
   exit 1
 }
-# The service looks for these names (CodeIdentity.identifiers); the app's is in its Info.plist.
-sign --identifier splashdownctl "$APP/Contents/MacOS/splashdownctl"
+# The service looks for these names (AppVariant); the app's is in its Info.plist.
+sign --identifier "splashdownctl$ID_SUFFIX" "$APP/Contents/MacOS/splashdownctl"
 sign "$APP"
-rm -rf dist/Splashdown.app
-mv "$APP" dist/Splashdown.app
+rm -rf "dist/$NAME.app"
+mv "$APP" "dist/$NAME.app"
 if [ "$IDENTITY" = - ]; then SIGNED="ad-hoc signed"; else SIGNED="signed with $IDENTITY"; fi
-echo "dist/Splashdown.app ($VERSION, $CONFIG, $SIGNED)"
+echo "dist/$NAME.app ($VERSION, $CONFIG, $SIGNED)"

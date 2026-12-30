@@ -105,6 +105,11 @@ scripts stop before an ad-hoc build replaces a signed copy whose service is runn
 The release workflow tests in a job without the signing secrets and with a read-only token, and builds, signs
 and publishes in another from a fresh checkout.
 
+Splashdown Dev, which `scripts/update-local.sh` makes, is signed with other identifiers than the released app, for the
+app and for `splashdownctl` alike. Which of the two a program is, is compiled in (`AppVariant`). Neither app's service
+takes the other app for its own, their secrets are in separate Keychain items, and macOS gives each its own
+permissions. The folders of both count as the user's own where a rule above says so.
+
 ## Known limits (not fixed)
 
 - **Same-user code is not contained.** A program running as you can edit `~/.zshrc`, read

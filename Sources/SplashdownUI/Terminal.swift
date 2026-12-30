@@ -511,7 +511,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         center.delegate = self
         let send = {
             let content = UNMutableNotificationContent()
-            content.title = title.isEmpty ? "Splashdown" : title
+            content.title = title.isEmpty ? AppVariant.current.name : title
             content.body = body
             content.sound = model.settings.notificationSound ? .default : nil
             if let sessionID { content.userInfo = ["session": sessionID] }

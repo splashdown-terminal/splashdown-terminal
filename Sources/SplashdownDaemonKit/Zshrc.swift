@@ -9,14 +9,12 @@ import Foundation
 /// There is nothing to merge: the file is the only copy. A list from Settings made before the file
 /// was changed by hand carries an older generation and is not written; Settings then shows the file.
 extension SessionHost {
-    /// The file edited: `$ZDOTDIR/.zshrc` or `~/.zshrc`, only for the user's own Splashdown folder. Tests
-    /// and development builds name a file of their own with `SPLASHDOWN_ZSHRC`, or get none. nil also
-    /// while zsh is still being asked where it reads it from.
+    /// The file edited: `$ZDOTDIR/.zshrc` or `~/.zshrc`, only for the released app's own folder. Tests and `scripts/bf`
+    /// name a file of their own with `SPLASHDOWN_ZSHRC`, or get none. nil also while zsh is still being asked where
+    /// it reads it from, and in Splashdown Dev.
     var zshrcLink: URL? {
-        if !paths.isStandardHome {
-            guard let file = baseEnvironment["SPLASHDOWN_ZSHRC"], !file.isEmpty else { return nil }
-            return URL(fileURLWithPath: file)
-        }
+        if !paths.isStandardHome { return Self.standInZshrc(paths: paths, environment: baseEnvironment) }
+        guard Self.zshrcRefusal(paths: paths) == nil else { return nil }
         // A change to ~/.zshenv (where ZDOTDIR is set) is asked about again.
         let zshenv = zshrcStampNow(URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".zshenv"))
         // Asked (again, a minute after an ask that failed) until zsh has answered for .zshenv as it
@@ -24,6 +22,18 @@ extension SessionHost {
         if zshrcDirectory == nil || zshenv != zshrcDirectorySource { askZshForDirectory(for: zshenv) }
         guard let dir = zshrcDirectory else { return nil }
         return URL(fileURLWithPath: dir).appendingPathComponent(".zshrc")
+    }
+
+    /// `SPLASHDOWN_ZSHRC`, honoured only with a Splashdown folder of its own, like the other stand-ins.
+    static func standInZshrc(paths: SplashdownPaths, environment: [String: String]) -> URL? {
+        guard !paths.isStandardHome, let file = environment["SPLASHDOWN_ZSHRC"], !file.isEmpty else { return nil }
+        return URL(fileURLWithPath: file)
+    }
+
+    /// Why this folder's app does not edit the user's file, shown in Settings. A build being tried out
+    /// must not write in a file every terminal reads.
+    static func zshrcRefusal(paths: SplashdownPaths) -> String? {
+        paths.isStandardHome(of: .dev) ? "Splashdown Dev leaves it alone. Change it in Splashdown." : nil
     }
 
     /// Asks the user's zsh, off the service's queue, for `ZDOTDIR` as it ends up after `.zshenv`
@@ -111,7 +121,8 @@ extension SessionHost {
     /// emptying the file and writing it again is not read halfway.
     func readZshrc() {
         guard let url = zshrcURL else {
-            if zshrc.path != nil { showZshrc(ZshrcState(generation: zshrc.generation + 1)) }
+            let refusal = Self.zshrcRefusal(paths: paths)
+            if zshrc.path != nil || zshrc.problem != refusal { showZshrc(ZshrcState(generation: zshrc.generation + 1, problem: refusal)) }
             return
         }
         let stamp = zshrcStampNow(url)

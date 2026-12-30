@@ -152,7 +152,8 @@ public struct Settings: Equatable, Sendable {
     public var gpuRendering: Bool = true
     public var windowPadding: Double = 8
     /// ⌃⌥Space shows or hides Splashdown from anywhere. `show-hide-hotkey` in the settings file.
-    public var showHideHotkey: Bool = true
+    /// Off in Splashdown Dev: both apps run at once, and one key cannot show both.
+    public var showHideHotkey: Bool = AppVariant.current == .release
     public var doubleShiftSearch: Bool = true
     public var sidebarArrange: SidebarArrange = .type
     public var layoutMode: LayoutMode = .single

@@ -57,7 +57,8 @@ display) goes in your report as "not verified", never as done.
   starving each other into timeouts. `scripts/test.sh --filter Name` runs part of it. Wait for a run
   to finish before starting another.
 - **A failed UI test leaves a picture.** The failure message ends with `picture: /tmp/splashdown-test-failures-<uid>/…png`. Look at it first.
-- **Installing a build for the owner** is `scripts/update-local.sh` (sessions keep running). Only
+- **Installing a build for the owner** is `scripts/update-local.sh`: it builds and restarts only Splashdown Dev, an app of its
+  own beside the released one (`AppVariant`). Only
   when asked. Releases (`gh workflow run release.yml`) are started by the owner only.
 - **Push to main only when the owner says so** ("main" or "push to main"). Then: commit, merge
   `origin/main`, run the tests, push, fast-forward the main checkout, remove your worktree and branch.

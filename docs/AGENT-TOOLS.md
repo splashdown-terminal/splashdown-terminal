@@ -112,7 +112,7 @@ out. It is the same socket the UI tests use (`Tests/SplashdownUITests/Driver.swi
 
 | Variable | Effect |
 |---|---|
-| `SPLASHDOWN_HOME` | Where Splashdown keeps its files. Anything but the user's own folder counts as a test or demo |
+| `SPLASHDOWN_HOME` | Where Splashdown keeps its files. Anything but the user's own folder (Splashdown's or Splashdown Dev's) counts as a test or demo |
 | `SPLASHDOWN_AUTOMATION` | Socket path for the automation socket (needs a debug build, test mode or `SPLASHDOWN_ALLOW_AUTOMATION=1`, and a folder of its own) |
 | `SPLASHDOWN_TEST_MODE=1` | No Dock icon, window off screen, never active, scripted speech, quits when its parent ends |
 | `SPLASHDOWN_BACKGROUND=1` | Opens behind other windows and leaves the keyboard alone |

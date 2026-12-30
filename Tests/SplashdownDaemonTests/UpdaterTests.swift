@@ -209,4 +209,57 @@ import Testing
         try FileManager.default.removeItem(at: state.appendingPathComponent("daemon.pid"))
         #expect(identity(for: app) == (0, "-\n"))
     }
+
+    @Test func splashdownDevIsNeverReplacedByARelease() {
+        let outcome = Updater.run(executable: URL(fileURLWithPath: "/Applications/Splashdown Dev.app/Contents/MacOS/Splashdown"),
+                                  currentVersion: "0.0.1", environment: Self.env, variant: .dev) { _ in Issue.record("it looked for a release") }
+        #expect(outcome == .failed("Splashdown Dev is built from a checkout: run scripts/update-local.sh there"))
+    }
+
+    /// `scripts/update-local.sh` as run from a session of the released app, with stand-ins for the build and for `open`.
+    @Test func aLocalBuildGoesInBesideTheReleasedAppAndNeverOverIt() throws {
+        let dir = URL(fileURLWithPath: "/tmp/bf-loc-\(UUID().uuidString.prefix(8))"), fm = FileManager.default
+        defer { try? fm.removeItem(at: dir) }
+        let checkout = dir.appendingPathComponent("checkout"), scripts = checkout.appendingPathComponent("scripts")
+        let bin = dir.appendingPathComponent("bin"), apps = dir.appendingPathComponent("Applications")
+        for folder in [scripts, bin, apps, checkout.appendingPathComponent("Sources/SplashdownDaemonKit")] {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        try fm.copyItem(at: Self.root.appendingPathComponent("scripts/update-local.sh"), to: scripts.appendingPathComponent("update-local.sh"))
+        try fm.copyItem(at: Self.root.appendingPathComponent("Sources/SplashdownDaemonKit/SessionHost.swift"),
+                        to: checkout.appendingPathComponent("Sources/SplashdownDaemonKit/SessionHost.swift"))
+        func tool(_ url: URL, _ body: String) throws {
+            try "#!/bin/bash\n\(body)\n".write(to: url, atomically: true, encoding: .utf8)
+            chmod(url.path, 0o755)
+        }
+        func plist(_ app: String, _ identifier: String) -> String {
+            "mkdir -p '\(app)/Contents'; /usr/libexec/PlistBuddy -c 'Add :CFBundleIdentifier string \(identifier)' '\(app)/Contents/Info.plist' >/dev/null"
+        }
+        try tool(scripts.appendingPathComponent("signing-identity.sh"), "echo -")
+        try tool(scripts.appendingPathComponent("build-app.sh"),
+                 "echo \"$*\" > '\(dir.path)/built'; rm -rf 'dist/Splashdown Dev.app'; " + plist("dist/Splashdown Dev.app", AppVariant.dev.appIdentifier))
+        try tool(bin.appendingPathComponent("open"), "echo \"$1\" > '\(dir.path)/opened'; env > '\(dir.path)/env'")
+        try tool(bin.appendingPathComponent("pgrep"), "exit 1")
+        let released = apps.appendingPathComponent("Splashdown.app"), dev = apps.appendingPathComponent("Splashdown Dev.app")
+        #expect(Self.run(["/bin/bash", "-c", plist(released.path, AppVariant.release.appIdentifier)]).status == 0)
+        func update(_ target: URL) -> (status: Int32, output: String) {
+            Self.run(["/bin/bash", scripts.appendingPathComponent("update-local.sh").path],
+                     env: ["PATH": bin.path + ":/usr/bin:/bin:/usr/sbin:/sbin", "HOME": dir.path, "SPLASHDOWN_APP": target.path,
+                           "SPLASHDOWN_HOME": "/live", "SPLASHDOWN_SOCKET": "/live/daemon.sock", "SPLASHDOWN_SESSION_ID": "s", "A_SECRET": "x"])
+        }
+        let refused = update(released)
+        #expect(refused.status == 1 && refused.output.contains("is not Splashdown Dev"), "\(refused.output)")
+        #expect(!fm.fileExists(atPath: dir.path + "/built"))
+        // The first time, and again over the one before.
+        for _ in 0..<2 {
+            let done = update(dev)
+            #expect(done.status == 0, "\(done.output)")
+            #expect(try fm.contentsOfDirectory(atPath: apps.path).sorted() == ["Splashdown Dev.app", "Splashdown.app"])
+        }
+        #expect(try String(contentsOfFile: dir.path + "/built", encoding: .utf8) == "release dev\n")
+        #expect(try String(contentsOfFile: dir.path + "/opened", encoding: .utf8) == dev.path + "\n")
+        // Nothing of the session it was run from reaches the app.
+        let passed = try String(contentsOfFile: dir.path + "/env", encoding: .utf8)
+        #expect(!passed.contains("SPLASHDOWN_") && !passed.contains("A_SECRET"), "\(passed)")
+    }
 }

@@ -22,18 +22,24 @@ public final class KeychainSecretStore: SecretStore {
 
     /// The store for a Splashdown home. A relocated home (development, tests) gets its own item.
     public static func forHome(_ paths: SplashdownPaths) -> KeychainSecretStore {
-        KeychainSecretStore(service: service("io.github.splashdown-terminal.splashdown.secrets", for: paths))
+        KeychainSecretStore(service: service("io.github.splashdown-terminal.splashdown.secrets", for: paths), label: "\(appName(for: paths)) secrets")
     }
 
     /// The item holding the key that opens what "Improve my workflow" has counted. An item of its
     /// own, so deleting what was counted can delete its key without touching the secrets.
     public static func workflowKey(forHome paths: SplashdownPaths) -> KeychainSecretStore {
-        KeychainSecretStore(service: service("io.github.splashdown-terminal.splashdown.workflow", for: paths), label: "Splashdown workflow key",
+        KeychainSecretStore(service: service("io.github.splashdown-terminal.splashdown.workflow", for: paths), label: "\(appName(for: paths)) workflow key",
                             purpose: "Opens what Splashdown has counted for Improve my workflow")
     }
 
+    /// Told apart in Keychain Access and in macOS's questions.
+    static func appName(for paths: SplashdownPaths) -> String {
+        (paths.isStandardHome(of: .dev) ? AppVariant.dev : .release).name
+    }
+
     static func service(_ base: String, for paths: SplashdownPaths) -> String {
-        if paths == SplashdownPaths(environment: ["HOME": NSHomeDirectory()]) { return base }
+        // The released app's, whichever app asks: Splashdown Dev's own folder gets items of its own like any other.
+        if paths == SplashdownPaths(environment: ["HOME": NSHomeDirectory()], variant: .release) { return base }
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
         for byte in paths.home.path.utf8 { hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01b3 }
         return base + "." + String(hash, radix: 16)

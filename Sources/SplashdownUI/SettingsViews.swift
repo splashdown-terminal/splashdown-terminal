@@ -3,6 +3,8 @@ import SplashdownCore
 import SwiftUI
 
 public struct SettingsView: View {
+    /// Also how `focusNewRow` finds the window.
+    static let windowTitle = "\(AppVariant.current.name) Settings"
     @ObservedObject var model: AppModel
 
     public init(model: AppModel) { self.model = model }
@@ -1557,7 +1559,7 @@ struct CopyButton: View {
 /// still being inserted, so it is repeated until a text field really has the keyboard.
 @MainActor
 func focusNewRow(_ set: @escaping (String?) -> Void, id: String) {
-    func textFieldActive() -> Bool { NSApp.windows.contains { $0.isVisible && $0.title == "Splashdown Settings" && $0.firstResponder is NSText } }
+    func textFieldActive() -> Bool { NSApp.windows.contains { $0.isVisible && $0.title == SettingsView.windowTitle && $0.firstResponder is NSText } }
     set(id)
     for (index, delay) in [0.05, 0.12, 0.25, 0.45, 0.8].enumerated() {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
@@ -1588,7 +1590,7 @@ struct EmptyEditor: View {
 
 struct AboutView: View {
     var body: some View {
-        SettingsPage(title: "Splashdown") {
+        SettingsPage(title: AppVariant.current.name) {
             VStack(alignment: .leading, spacing: 12) {
                 Image(systemName: "water.waves").font(.system(size: 44, weight: .light)).foregroundStyle(Tok.aurora)
                 Text("Version \(SplashdownVersionInfo.version)").font(.system(size: 13)).foregroundStyle(Tok.text2)

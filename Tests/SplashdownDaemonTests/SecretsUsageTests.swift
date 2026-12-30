@@ -168,6 +168,11 @@ import Testing
         #expect(KeychainSecretStore.forHome(SplashdownPaths(environment: ["HOME": NSHomeDirectory()])).service == "io.github.splashdown-terminal.splashdown.secrets")
         let other = KeychainSecretStore.forHome(SplashdownPaths(home: URL(fileURLWithPath: "/tmp/x")))
         #expect(other.service.hasPrefix("io.github.splashdown-terminal.splashdown.secrets.") && other.service == KeychainSecretStore.forHome(SplashdownPaths(home: URL(fileURLWithPath: "/tmp/x"))).service)
+        // Splashdown Dev has items of its own, named so.
+        let dev = SplashdownPaths(environment: ["HOME": NSHomeDirectory()], variant: .dev)
+        #expect(KeychainSecretStore.forHome(dev).service.hasPrefix("io.github.splashdown-terminal.splashdown.secrets."))
+        #expect(KeychainSecretStore.forHome(dev).label == "Splashdown Dev secrets")
+        #expect(KeychainSecretStore.workflowKey(forHome: dev).service.hasPrefix("io.github.splashdown-terminal.splashdown.workflow."))
         #expect(KeychainSecretStore.error(errSecAuthFailed, "read").description.hasPrefix("Splashdown could not read its secrets in the Keychain"))
     }
 

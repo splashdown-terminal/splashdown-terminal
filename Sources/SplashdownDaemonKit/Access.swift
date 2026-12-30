@@ -281,12 +281,15 @@ enum CodeIdentity {
         return dict[kSecCodeInfoTeamIdentifier as String] as? String
     }()
 
-    /// What the two programs are signed as (scripts/build-app.sh).
-    static let identifiers = ["Splashdown": "io.github.splashdown-terminal.splashdown", "splashdownctl": "splashdownctl"]
+    /// What the two programs are signed as (scripts/build-app.sh), in Splashdown and in Splashdown Dev.
+    static func identifiers(_ variant: AppVariant) -> [String: String] {
+        ["Splashdown": variant.appIdentifier, "splashdownctl": variant.ctlIdentifier]
+    }
 
-    static func requirement(team: String, program: String?) -> String {
+    /// A service knows only the programs of its own app; the other app's are strangers to it.
+    static func requirement(team: String, program: String?, variant: AppVariant = .current) -> String {
         let signer = "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\""
-        return signer + (program.flatMap { identifiers[$0] }.map { " and identifier \"\($0)\"" } ?? "")
+        return signer + (program.flatMap { identifiers(variant)[$0] }.map { " and identifier \"\($0)\"" } ?? "")
     }
 
     /// True when the process holds a valid signature and, once this service is signed with a

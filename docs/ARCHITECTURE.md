@@ -32,6 +32,7 @@ Going the other way, a click or shortcut becomes a `KeyAction` name → `AppMode
 |---|---|
 | `Models.swift` | `Workspace`, `WorkContext` (saved as "realm"), `SessionSpec`, `SessionRuntime`, `Snapshot`, `ActionItem` (an Inbox entry), todos, aliases, variables, secrets' names |
 | `Protocol.swift` | `ClientMessage`, `ServerMessage`, framing, the protocol version |
+| `AppVariant.swift` | Splashdown or Splashdown Dev: name, folder and identifiers, decided when compiled |
 | `Config.swift` | The settings file: `Settings`, `ConfigFile` (read, write, patch one line), toolbar items |
 | `KeyBindings.swift` | `KeyActions.all`: every action with name, title, default shortcut; menus; `keybind` lines |
 | `Agent.swift` | `AgentTracker`: an agent's state from OSC 7501, hooks and the screen; Claude hook events; continue-after-sleep |
@@ -103,7 +104,7 @@ When it fails, the message carries the app's state and the path of a picture.
 **A SwiftTerm change.** Edit `Vendor/SwiftTerm`, then record it as a patch against upstream 1.99.3 in
 `patches/` (`git diff --relative=Vendor/SwiftTerm -- Vendor/SwiftTerm`), so the next upgrade can carry it.
 
-## Files Splashdown keeps (in `SPLASHDOWN_HOME`, by default `~/Library/Application Support/Splashdown`)
+## Files Splashdown keeps (in `SPLASHDOWN_HOME`, by default `~/Library/Application Support/Splashdown`, or `…/Splashdown Dev`)
 
 `workspace.json` (contexts, sessions, aliases, variables, todos), `runtime.json`, `config` (settings),
 `prompt-library.json`, `usage.json`, `logs/<session>.log` (scrollback), `daemon.sock`, `daemon.pid`,

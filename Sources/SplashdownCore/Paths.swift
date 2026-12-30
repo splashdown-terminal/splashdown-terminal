@@ -7,18 +7,22 @@ public struct SplashdownPaths: Equatable, Sendable {
 
     public init(home: URL) { self.home = home }
 
-    public init(environment: [String: String] = ProcessInfo.processInfo.environment) {
+    public init(environment: [String: String] = ProcessInfo.processInfo.environment, variant: AppVariant = .current) {
         if let custom = environment["SPLASHDOWN_HOME"], !custom.isEmpty {
             home = URL(fileURLWithPath: custom)
         } else {
             let base = environment["HOME"] ?? NSHomeDirectory()
-            home = URL(fileURLWithPath: base).appendingPathComponent("Library/Application Support/Splashdown")
+            home = URL(fileURLWithPath: base).appendingPathComponent("Library/Application Support/\(variant.name)")
         }
     }
 
-    /// True when this is the user's own Splashdown folder, however it is named (through a link, with `..`).
-    /// Anything else (tests, development, demos) holds none of the user's sessions or secrets.
-    public var isStandardHome: Bool {
+    /// True when this is the user's own folder of Splashdown or Splashdown Dev, however it is named (through a link,
+    /// with `..`), whichever of the two asks. Anything else (tests, `scripts/bf`, demos) holds none of the
+    /// user's sessions or secrets.
+    public var isStandardHome: Bool { AppVariant.allCases.contains { isStandardHome(of: $0) } }
+
+    /// True when this is the user's own folder of that app.
+    public func isStandardHome(of variant: AppVariant) -> Bool {
         // The home folder as the system's user record has it, and as this process sees it. The two
         // differ when the process was started with `CFFIXED_USER_HOME` (which moves `NSHomeDirectory`
         // but not where `HOME` points): asking only the second would let such a start pass the user's
@@ -26,7 +30,7 @@ public struct SplashdownPaths: Equatable, Sendable {
         var homes = [NSHomeDirectory()]
         if let record = getpwuid(getuid()), let dir = record.pointee.pw_dir { homes.append(String(cString: dir)) }
         let mine = home.standardizedFileURL.resolvingSymlinksInPath().path
-        return homes.contains { SplashdownPaths(environment: ["HOME": $0]).home.standardizedFileURL.resolvingSymlinksInPath().path == mine }
+        return homes.contains { SplashdownPaths(environment: ["HOME": $0], variant: variant).home.standardizedFileURL.resolvingSymlinksInPath().path == mine }
     }
 
     public var socket: String { home.appendingPathComponent("daemon.sock").path }

@@ -3,7 +3,7 @@
 #   - CODESIGN_IDENTITY when that is set ("-" is ad-hoc),
 #   - else the Developer ID of the project's team, when this Mac's keychain has it,
 #   - else "-".
-# Usage: scripts/signing-identity.sh [app that is to be replaced]
+# Usage: scripts/signing-identity.sh [app that is to be replaced [its name: Splashdown or "Splashdown Dev"]]
 #
 # With an app named, it stops (exit 1) when an ad-hoc build would take the place of a copy whose
 # background service is running with a Developer ID signature. That service trusts only apps of its own
@@ -11,6 +11,10 @@
 set -euo pipefail
 TEAM=27S8VA45ZG
 REPLACES="${1:-}"
+NAME="${2:-Splashdown}"
+STATE="$HOME/Library/Application Support/$NAME"
+# In a session of Splashdown SPLASHDOWN_HOME is Splashdown's folder, which says nothing about Splashdown Dev's service.
+if [ "$NAME" = Splashdown ]; then STATE="${SPLASHDOWN_HOME:-$STATE}"; fi
 
 IDENTITY="${CODESIGN_IDENTITY:-}"
 if [ -z "$IDENTITY" ]; then
@@ -20,7 +24,7 @@ if [ -z "$IDENTITY" ]; then
 fi
 
 if [ "$IDENTITY" = - ] && [ -n "$REPLACES" ] && [ -d "$REPLACES" ]; then
-  PID="$(cat "${SPLASHDOWN_HOME:-$HOME/Library/Application Support/Splashdown}/daemon.pid" 2>/dev/null || true)"
+  PID="$(cat "$STATE/daemon.pid" 2>/dev/null || true)"
   if [[ "$PID" =~ ^[0-9]+$ ]] && kill -0 "$PID" 2>/dev/null; then
     # The running program, not the file it was started from, which may have been replaced since.
     SIGNER="$(codesign -dv "$PID" 2>&1 | sed -n 's/^TeamIdentifier=//p' || true)"
@@ -32,7 +36,7 @@ if [ "$IDENTITY" = - ] && [ -n "$REPLACES" ] && [ -d "$REPLACES" ]; then
 Stopped: the background service that runs from $REPLACES is signed by team $SIGNER,
 and this Mac has no Developer ID certificate of team $TEAM to sign the new build with. An ad-hoc signed
 build would not be let in to the running sessions. Nothing was changed.
-Either install the certificate, or end the sessions (Splashdown > Stop All Sessions and Quit) and run this again.
+Either install the certificate, or end the sessions ($NAME > Stop All Sessions and Quit) and run this again.
 CODESIGN_IDENTITY=- goes ahead anyway.
 TEXT
         exit 1

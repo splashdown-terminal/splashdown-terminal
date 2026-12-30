@@ -1,28 +1,43 @@
 #!/bin/bash
-# Builds Splashdown from this checkout, installs it and restarts it the way Splashdown → Update Splashdown
-# does: the window quits and opens again, the background service hands over to the new build, and
-# every session keeps running. Safe to run from a shell inside Splashdown.
+# Builds this checkout as "Splashdown Dev", installs it and (re)starts it. Splashdown Dev is an app of its own beside
+# the released Splashdown: its own Dock icon (with a wrench), settings, sessions and background service.
+# The released app and its sessions are never touched, so this is safe to run from a shell inside it.
+#
+# A Splashdown Dev that is running is replaced the way Splashdown → Update Splashdown does it: the window quits and
+# opens again, its background service hands over to the new build, and its sessions keep running.
 #
 # Usage: scripts/update-local.sh [release|debug]
-# Installs into /Applications/Splashdown.app when that exists, otherwise runs dist/Splashdown.app.
-# SPLASHDOWN_APP=/path/to/Splashdown.app picks another copy to replace.
+# Installs into /Applications/Splashdown Dev.app. SPLASHDOWN_APP="/path/to/Splashdown Dev.app" names another place.
 # Nothing is downloaded, so nothing is checked against a release: any build of this checkout goes in.
 # It is signed with the project's Developer ID when this Mac has it (see scripts/signing-identity.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-BUILT="$(pwd -P)/dist/Splashdown.app"
-if [ -n "${SPLASHDOWN_APP:-}" ]; then TARGET="$SPLASHDOWN_APP"
-elif [ -d /Applications/Splashdown.app ]; then TARGET=/Applications/Splashdown.app
-else TARGET="$BUILT"; fi
+NAME="Splashdown Dev"
+IDENTIFIER="io.github.splashdown-terminal.splashdown.dev"
+BUILT="$(pwd -P)/dist/$NAME.app"
+TARGET="${SPLASHDOWN_APP:-/Applications/$NAME.app}"
 EXE="$TARGET/Contents/MacOS/Splashdown"
-HOME_DIR="${SPLASHDOWN_HOME:-$HOME/Library/Application Support/Splashdown}"
-# Run from inside Splashdown, these point at the live service; nothing here should talk to it directly.
-unset SPLASHDOWN_SOCKET SPLASHDOWN_SESSION_ID
+HOME_DIR="$HOME/Library/Application Support/$NAME"
+# Run from inside Splashdown, these point at the live app's service and folder; nothing here has to do with it.
+unset SPLASHDOWN_SOCKET SPLASHDOWN_SESSION_ID SPLASHDOWN_HOME
+
+# Only ever Splashdown Dev, also when SPLASHDOWN_APP names the released app by mistake.
+if [ -e "$TARGET" ]; then
+  FOUND="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$TARGET/Contents/Info.plist" 2>/dev/null || true)"
+  if [ "$FOUND" != "$IDENTIFIER" ]; then
+    echo "$TARGET is not $NAME (${FOUND:-no identifier}). Nothing was built or replaced." >&2
+    exit 1
+  fi
+fi
+if [ "$TARGET" != "$BUILT" ] && [ ! -w "$(dirname "$TARGET")" ]; then
+  echo "No permission to put an app in $(dirname "$TARGET"). SPLASHDOWN_APP names another place." >&2
+  exit 1
+fi
 
 # Stops before anything is built or closed when the running service would not accept the new build.
-scripts/signing-identity.sh "$TARGET" >/dev/null
+scripts/signing-identity.sh "$TARGET" "$NAME" >/dev/null
 
-# The copy being replaced only: never another copy or a test instance.
+# The copy being replaced only: never another copy, the released app or a test instance.
 running() {
   for PID in $(pgrep -x Splashdown || true); do
     if lsof -a -p "$PID" -d txt -Fn 2>/dev/null | sed -n 's/^n//p' | grep -qxF "$EXE"; then echo "$PID"; fi
@@ -31,13 +46,12 @@ running() {
 
 # Noted before the build, which can replace the bundle the running app was started from.
 PIDS="$(running)"
-scripts/build-app.sh "${1:-release}"
+scripts/build-app.sh "${1:-release}" dev
 
 # Staged beside the target so the swap is a rename on the same disk.
 STAGED=""
 if [ "$TARGET" != "$BUILT" ]; then
-  [ -w "$(dirname "$TARGET")" ] || { echo "No permission to replace $TARGET" >&2; exit 1; }
-  STAGED="$(dirname "$TARGET")/.Splashdown-update-$$.app"
+  STAGED="$(dirname "$TARGET")/.$NAME-update-$$.app"
   trap 'rm -rf "$STAGED"' EXIT
   ditto "$BUILT" "$STAGED"
 fi
@@ -58,22 +72,24 @@ if [ -n "$PIDS" ]; then
   done
   if [ -n "$STILL" ]; then
     rm -f "$HOME_DIR/update-pending"
-    echo "Splashdown did not quit within 20 seconds (is a dialog open?). Nothing was replaced; quit it and run this again." >&2
+    echo "$NAME did not quit within 20 seconds (is a dialog open?). Nothing was replaced; quit it and run this again." >&2
     exit 1
   fi
 fi
 
 if [ -n "$STAGED" ]; then
-  OLD="$(dirname "$TARGET")/.Splashdown-old-$$.app"
+  OLD="$(dirname "$TARGET")/.$NAME-old-$$.app"
   [ -d "$TARGET" ] && mv "$TARGET" "$OLD"
   if ! mv "$STAGED" "$TARGET"; then
     [ -d "$OLD" ] && mv "$OLD" "$TARGET"
     rm -f "$HOME_DIR/update-pending"
-    echo "Could not move the new build into place; the previous version was kept. Open Splashdown again." >&2
+    echo "Could not move the new build into place; the previous version was kept. Open $NAME again." >&2
     exit 1
   fi
   rm -rf "$OLD"
 fi
 
-open "$TARGET"
-echo "Splashdown $(sed -n 's/.*static let current = "\(.*\)".*/\1/p' Sources/SplashdownDaemonKit/SessionHost.swift) started from $TARGET"
+# `open` hands the caller's environment on. From a session that includes its context's variables and secrets,
+# which would then be in every session of Splashdown Dev; it starts as from the Dock instead.
+env -i HOME="$HOME" "$(command -v open)" "$TARGET"
+echo "$NAME $(sed -n 's/.*static let current = "\(.*\)".*/\1/p' Sources/SplashdownDaemonKit/SessionHost.swift) started from $TARGET"

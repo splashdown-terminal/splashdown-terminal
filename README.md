@@ -58,6 +58,16 @@ page: open it and drag Splashdown to Applications.
 Releases are signed with a Developer ID and notarised by Apple; `install.sh` and the app's updater
 install nothing else. Splashdown is free and open source.
 
+### Splashdown Dev: a build of your own beside the release
+
+`scripts/update-local.sh` builds a checkout as **Splashdown Dev**, installs it in `/Applications` and starts it. It is
+an app of its own, with a wrench on its icon: its own settings, sessions and background service
+(`~/Library/Application Support/Splashdown Dev`), and its own permissions in macOS. So you can work in the released
+Splashdown and try your changes in the other, and switch between them in the Dock. Run the script again, also from a
+shell inside Splashdown, to put the next build in place: only Splashdown Dev restarts, and its sessions keep running.
+⌃⌥Space shows the released app; it is off in Splashdown Dev unless you turn it on, and Splashdown Dev leaves
+`~/.zshrc` alone.
+
 ## Updating
 
 **Splashdown → Update Splashdown** (also in Search Everything) fetches the newest release,
@@ -67,8 +77,7 @@ process, so every shell, agent and service keeps running with its scrollback, an
 window reopens onto them. `splashdownctl reload` does the service half on its own.
 
 A copy run from a source checkout (`dist/Splashdown.app` or `.build/…`) pulls
-that checkout's branch (when nothing is edited there) and rebuilds from it. `scripts/update-local.sh` builds a checkout and puts it in
-place of the installed app, with the sessions kept. Local builds need no Developer ID; one from the project's team is
+that checkout's branch (when nothing is edited there) and rebuilds from it. Local builds need no Developer ID; one from the project's team is
 used when the Mac has it. After an update made outside the app (Homebrew, `install.sh`), quit the window and open it
 again. A service started by a copy from before this feature cannot hand over; the
 first update from it restarts the sessions and restores them the usual way.

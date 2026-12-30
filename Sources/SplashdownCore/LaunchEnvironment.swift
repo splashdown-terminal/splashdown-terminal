@@ -23,12 +23,20 @@ public enum LaunchEnvironment {
 
     public static let sessionKeys = ["SPLASHDOWN_SESSION_ID", "SPLASHDOWN_SOCKET"]
 
-    /// The environment to start again with, or nil when this one is fine as it is.
-    public static func withoutSession(_ environment: [String: String]) -> [String: String]? {
-        guard sessionKeys.contains(where: { environment[$0] != nil }) else { return nil }
+    /// The environment to start again with, or nil when this one is fine as it is. A session also names its
+    /// app's folder: Splashdown Dev started from a session in Splashdown (or the other way round) must not
+    /// open on the other app's sessions.
+    public static func withoutSession(_ environment: [String: String], variant: AppVariant = .current) -> [String: String]? {
         var cleaned = environment
         for key in sessionKeys { cleaned[key] = nil }
-        return cleaned
+        if namesOtherAppsHome(environment, variant: variant) { cleaned["SPLASHDOWN_HOME"] = nil }
+        return cleaned == environment ? nil : cleaned
+    }
+
+    /// Whether `SPLASHDOWN_HOME` is the folder of the other of the two apps.
+    public static func namesOtherAppsHome(_ environment: [String: String], variant: AppVariant = .current) -> Bool {
+        let paths = SplashdownPaths(environment: environment, variant: variant)
+        return AppVariant.allCases.contains { $0 != variant && paths.isStandardHome(of: $0) }
     }
 
     /// The message to show for an error the service sent, when it means the app is not trusted.
