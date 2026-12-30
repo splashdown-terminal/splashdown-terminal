@@ -59,7 +59,8 @@ display) goes in your report as "not verified", never as done.
 - **A failed UI test leaves a picture.** The failure message ends with `picture: /tmp/splashdown-test-failures-<uid>/…png`. Look at it first.
 - **Installing a build for the owner** is `scripts/update-local.sh`: it builds and restarts only Splashdown Dev, an app of its
   own beside the released one (`AppVariant`). Only
-  when asked. Releases (`gh workflow run release.yml`) are started by the owner only.
+  when asked. Releases (`gh workflow run release.yml`, or `scripts/release-local.sh` when GitHub's Mac
+  runners do not come) are started by the owner only.
 - **Push to main only when the owner says so** ("main" or "push to main"). Then: commit, merge
   `origin/main`, run the tests, push, fast-forward the main checkout, remove your worktree and branch.
 

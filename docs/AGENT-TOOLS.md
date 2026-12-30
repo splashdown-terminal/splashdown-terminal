@@ -128,6 +128,9 @@ out. It is the same socket the UI tests use (`Tests/SplashdownUITests/Driver.swi
 | `SPLASHDOWN_UI_SLOTS` | How many app instances the UI tests run at once |
 | `SPLASHDOWN_FAIL_DIR` | Where UI tests put pictures of failures (default `/tmp/splashdown-test-failures-<uid>`) |
 | `SPLASHDOWN_TEST_NO_LOCK=1` | `scripts/test.sh` without the machine-wide lock |
+| `SPLASHDOWN_RELEASE_TEST_LIMIT` | Seconds `scripts/release-local.sh` gives the tests before it stops them (default 900) |
+| `SPLASHDOWN_RELEASE_LOCKED` | Set by `scripts/release-local.sh` for itself once it holds the one-release-at-a-time lock; do not set it |
+| `NOTARY_PROFILE` | Notarisation credentials kept in the keychain (`xcrun notarytool store-credentials`), for `scripts/notarize.sh`, `make-dmg.sh`, `release-local.sh` (default `splashdown`) |
 | `SPLASHDOWN_WRITE_README=1` | With `--filter theReadmeTableIsTheActionTable`: rewrites the README's shortcut table |
 | `SPLASHDOWN_SOCKET`, `SPLASHDOWN_SESSION_ID`, `SPLASHDOWN_CONTEXT` | Set by Splashdown in its sessions. Unset the first two before running a development `splashdownctl` |
 

@@ -6,11 +6,17 @@
 #   NOTARY_KEY      path to the .p8 file
 #   NOTARY_KEY_ID   the key's id
 #   NOTARY_ISSUER   the issuer id (team keys; leave empty for an individual key)
+# or, on a Mac of one's own, NOTARY_PROFILE: the name of credentials kept in the keychain with
+# `xcrun notarytool store-credentials`, so no key file has to lie around.
 set -euo pipefail
 TARGET="${1:?usage: scripts/notarize.sh <path to .app or .dmg>}"
-: "${NOTARY_KEY:?NOTARY_KEY is not set}" "${NOTARY_KEY_ID:?NOTARY_KEY_ID is not set}"
-AUTH=(--key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID")
-if [ -n "${NOTARY_ISSUER:-}" ]; then AUTH+=(--issuer "$NOTARY_ISSUER"); fi
+if [ -n "${NOTARY_PROFILE:-}" ]; then
+  AUTH=(--keychain-profile "$NOTARY_PROFILE")
+else
+  : "${NOTARY_KEY:?NOTARY_KEY (or NOTARY_PROFILE) is not set}" "${NOTARY_KEY_ID:?NOTARY_KEY_ID is not set}"
+  AUTH=(--key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID")
+  if [ -n "${NOTARY_ISSUER:-}" ]; then AUTH+=(--issuer "$NOTARY_ISSUER"); fi
+fi
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

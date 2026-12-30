@@ -1,12 +1,9 @@
 # Builds Splashdown and publishes a GitHub release. Runs only when started by hand, from the
 # Actions tab or with `gh workflow run release.yml` (add `-f bump=minor` to choose the part),
 # so ordinary pushes to main cost no Actions minutes. Build and run locally with
-# scripts/update-local.sh. The version number comes from the newest v* tag:
-#   - the patch number goes up by default            1.0.0 -> 1.0.1
-#   - a commit message since then with a line that
-#     is only "#minor"                               1.0.1 -> 1.1.0
-#   - the same with "#major"                         1.1.0 -> 2.0.0
-# A higher number written by hand in SplashdownVersion.current (SessionHost.swift) wins.
+# scripts/update-local.sh. How the version number is chosen: scripts/release-version.sh.
+# When GitHub's Mac runners do not come, scripts/release-local.sh makes the same release on a Mac,
+# with the same scripts for the version, the checks, the cask and the tap.
 name: Release
 
 on:
@@ -53,31 +50,10 @@ jobs:
           BUMP: ${{ inputs.bump || 'auto' }}
         run: |
           set -euo pipefail
-          last="$(git tag --list 'v[0-9]*' --sort=-v:refname | head -n1)"
-          if [ -n "$last" ] && [ "$(git rev-list -n1 "$last")" = "$(git rev-parse HEAD)" ]; then
-            echo "This commit is already released as $last."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          written="$(sed -n 's/.*static let current = "\(.*\)".*/\1/p' "$VERSION_FILE")"
-          if [ -z "$last" ]; then
-            next="$written"
-          else
-            IFS=. read -r major minor patch <<<"${last#v}"
-            if [ "$BUMP" = auto ]; then
-              messages="$(git log "$last..HEAD" --format=%B)"
-              if grep -qx '#major' <<<"$messages"; then BUMP=major
-              elif grep -qx '#minor' <<<"$messages"; then BUMP=minor
-              else BUMP=patch; fi
-            fi
-            case "$BUMP" in
-              major) next="$((major + 1)).0.0" ;;
-              minor) next="$major.$((minor + 1)).0" ;;
-              *)     next="$major.$minor.$((patch + 1))" ;;
-            esac
-            next="$(printf '%s\n' "$next" "$written" | sort -V | tail -n1)"
-          fi
-          echo "Releasing $next (previous: ${last:-none})"
+          code=0
+          next="$(scripts/release-version.sh "$BUMP")" || code=$?
+          if [ $code -eq 3 ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          [ $code -eq 0 ] || exit $code
           echo "version=$next" >> "$GITHUB_OUTPUT"
 
       - name: Write the version into the source
@@ -206,45 +182,12 @@ jobs:
       - name: Check what was built
         env:
           VERSION: ${{ needs.test.outputs.version }}
-        run: |
-          set -euo pipefail
-          app=dist/Splashdown.app
-          codesign --verify --deep --strict "$app"
-          eval "$(grep '^REQUIREMENT=' install.sh)"
-          eval "$(grep '^IDENTIFIER=' install.sh)"
-          codesign --verify -R="identifier \"$IDENTIFIER\" and $REQUIREMENT" "$app"
-          for item in "$app" "dist/Splashdown-$VERSION.dmg"; do
-            # Signed as install.sh and the app's updater demand, and with Apple's notarisation ticket attached.
-            codesign --verify -R="$REQUIREMENT" "$item"
-            xcrun stapler validate "$item"
-          done
-          built="$("$app/Contents/MacOS/splashdownctl" version)"
-          [ "$built" = "$VERSION" ] || { echo "splashdownctl reports $built, expected $VERSION"; exit 1; }
-          for program in Splashdown splashdownctl; do
-            sdk="$(xcrun vtool -show-build "$app/Contents/MacOS/$program" | awk '$1 == "sdk" { print $2 }' | sort -u)"
-            # One line per architecture in a universal program; they must agree.
-            echo "$program: built for SDK $sdk"
-            [ "$sdk" = "14.0" ] || { echo "expected SDK 14.0"; exit 1; }
-            archs="$(lipo -archs "$app/Contents/MacOS/$program")"
-            echo "$program: $archs"
-            for want in arm64 x86_64; do
-              grep -qw "$want" <<<"$archs" || { echo "$program lacks $want"; exit 1; }
-            done
-          done
-          (cd dist && shasum -a 256 -c "Splashdown-$VERSION.dmg.sha256")
+        run: scripts/check-release.sh "$VERSION"
 
       - name: Write the Homebrew cask
         env:
           VERSION: ${{ needs.test.outputs.version }}
-        run: |
-          set -euo pipefail
-          sum="$(awk '{ print $1 }' "dist/Splashdown-$VERSION.dmg.sha256")"
-          sed -e "s/^  version .*/  version \"$VERSION\"/" \
-              -e "s/^  sha256 .*/  sha256 \"$sum\"/" \
-              packaging/splashdown.rb > dist/splashdown.rb
-          grep -qx "  version \"$VERSION\"" dist/splashdown.rb || { echo "cask version not set"; exit 1; }
-          grep -qx "  sha256 \"$sum\"" dist/splashdown.rb || { echo "cask sha256 not set"; exit 1; }
-          cat dist/splashdown.rb
+        run: scripts/write-cask.sh "$VERSION"
 
       - name: Publish the release
         env:
@@ -264,21 +207,10 @@ jobs:
         run: |
           set -euo pipefail
           [ -n "$TAP_DEPLOY_KEY" ] || { echo "::warning::TAP_DEPLOY_KEY is not set; put the release's splashdown.rb in the tap by hand."; exit 0; }
-          # Without a token, as Homebrew does it: a private repository's downloads answer 404.
-          curl -fsSIL --retry 5 --retry-all-errors -o /dev/null \
-            "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/Splashdown-$VERSION.dmg" \
-            || { echo "::error::The disk image cannot be downloaded publicly; the tap was not changed."; exit 1; }
           umask 077
           trap 'rm -f "$RUNNER_TEMP/tap_key"' EXIT
           printf '%s\n' "$TAP_DEPLOY_KEY" > "$RUNNER_TEMP/tap_key"
           # GitHub's published host key, so the connection cannot be answered by anyone else.
           echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$RUNNER_TEMP/known_hosts"
           export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/tap_key -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts"
-          git clone --depth 1 git@github.com:splashdown-terminal/homebrew-tap.git "$RUNNER_TEMP/tap"
-          mkdir -p "$RUNNER_TEMP/tap/Casks"
-          install -m 644 dist/splashdown.rb "$RUNNER_TEMP/tap/Casks/splashdown.rb"
-          cd "$RUNNER_TEMP/tap"
-          git add Casks/splashdown.rb
-          git diff --cached --quiet && { echo "The tap already has $VERSION."; exit 0; }
-          git -c user.name=Splashdown -c user.email=bifrost.terminal@yahoo.com commit -m "Splashdown $VERSION"
-          git push
+          TAP_REMOTE=git@github.com:splashdown-terminal/homebrew-tap.git scripts/update-tap.sh "$VERSION"
