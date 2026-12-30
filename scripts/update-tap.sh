@@ -26,6 +26,6 @@ install -m 644 dist/splashdown.rb "$WORK/tap/Casks/splashdown.rb"
 cd "$WORK/tap"
 git add Casks/splashdown.rb
 if git diff --cached --quiet; then echo "The tap already has $VERSION."; exit 0; fi
-git -c user.name=Splashdown -c user.email=bifrost.terminal@yahoo.com commit --quiet -m "Splashdown $VERSION"
+git -c user.name=Splashdown -c user.email=362369225+bifrost-terminal@users.noreply.github.com commit --quiet -m "Splashdown $VERSION"
 "${GIT[@]}" push --quiet
 echo "The tap now has Splashdown $VERSION."
